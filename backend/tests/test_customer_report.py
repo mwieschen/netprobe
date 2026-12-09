@@ -11,14 +11,21 @@ from app.services import report_charts as rc
 from app.services import report_spec as rs
 
 TH = {
-    "loss_warn_pct": 1.0, "latency_warn_ms": 100.0, "jitter_warn_ms": 30.0, "udp_loss_warn_pct": 1.0,
-    "tcp_retrans_warn": 100, "mtu_info_below": 1500, "retrans_warn_pct": 0.5, "retrans_alert_pct": 1.0,
+    "loss_warn_pct": 1.0,
+    "latency_warn_ms": 100.0,
+    "jitter_warn_ms": 30.0,
+    "udp_loss_warn_pct": 1.0,
+    "tcp_retrans_warn": 100,
+    "mtu_info_below": 1500,
+    "retrans_warn_pct": 0.5,
+    "retrans_alert_pct": 1.0,
 }
 
 
 # --------------------------------------------------------------------------- #
 # Diagramme
 # --------------------------------------------------------------------------- #
+
 
 def test_bucketize_keeps_extremes():
     pts = [(float(i), 10.0) for i in range(1000)]
@@ -44,8 +51,16 @@ def test_y_ticks_are_round():
 def test_line_chart_breaks_on_gaps_and_draws_threshold():
     pts = [[float(t), 10.0, 9.0, 11.0] for t in range(0, 600, 60)]
     pts += [[float(t), 12.0, 11.0, 13.0] for t in range(3600, 4200, 60)]  # Lücke von ~50 min
-    svg = rc.line_chart([{"label": "a", "color": "#123456", "points": pts}], t0=0, t1=4200, unit="ms",
-                        threshold=11.5, threshold_label="Schwelle", band=True, cid="x1")
+    svg = rc.line_chart(
+        [{"label": "a", "color": "#123456", "points": pts}],
+        t0=0,
+        t1=4200,
+        unit="ms",
+        threshold=11.5,
+        threshold_label="Schwelle",
+        band=True,
+        cid="x1",
+    )
     assert svg.startswith("<svg") and svg.endswith("</svg>")
     assert svg.count("<polyline") == 2  # zwei Segmente wegen der Lücke
     assert "stroke-dasharray" in svg and "Schwelle" in svg
@@ -60,6 +75,7 @@ def test_line_chart_without_data():
 # --------------------------------------------------------------------------- #
 # Kennzahlen / Ausfälle / Tabelle
 # --------------------------------------------------------------------------- #
+
 
 def _wan_rec(t: float, ok: bool, rtt: float | None = 20.0, loss: float = 0.0) -> dict:
     v = {"loss": [loss] * 3}
@@ -142,6 +158,7 @@ def test_fmt_german():
 # API-Ablauf
 # --------------------------------------------------------------------------- #
 
+
 @pytest.fixture
 def report_data():
     from app.core.timeutils import utcnow
@@ -160,14 +177,43 @@ def report_data():
         for i in range(120):
             ts = now - timedelta(minutes=120 - i)
             ok = not (40 <= i < 45)
-            db.add(WanResult(target_id=tgt.id, ts=ts, ok=ok, loss_pct=0.0 if ok else 100.0,
-                             rtt_min=9.0, rtt_avg=10.0 + i % 5, rtt_max=15.0, jitter_ms=1.0))
-            db.add(WanResult(target_id=tgt2.id, ts=ts, ok=True, loss_pct=0.0, rtt_min=4.0, rtt_avg=5.0,
-                             rtt_max=6.0, jitter_ms=0.5))
+            db.add(
+                WanResult(
+                    target_id=tgt.id,
+                    ts=ts,
+                    ok=ok,
+                    loss_pct=0.0 if ok else 100.0,
+                    rtt_min=9.0,
+                    rtt_avg=10.0 + i % 5,
+                    rtt_max=15.0,
+                    jitter_ms=1.0,
+                )
+            )
+            db.add(
+                WanResult(
+                    target_id=tgt2.id,
+                    ts=ts,
+                    ok=True,
+                    loss_pct=0.0,
+                    rtt_min=4.0,
+                    rtt_avg=5.0,
+                    rtt_max=6.0,
+                    jitter_ms=0.5,
+                )
+            )
             db.add(PingSample(job_id=job.id, ts=ts, rtt_ms=3.0 if i % 30 else None, ok=bool(i % 30)))
         for i in range(3):
-            db.add(SpeedtestResult(ts=now - timedelta(minutes=30 * (i + 1)), ok=True, download_mbps=80.0 + i,
-                                   upload_mbps=30.0, ping_ms=12.0, jitter_ms=1.0, server_name="Testserver"))
+            db.add(
+                SpeedtestResult(
+                    ts=now - timedelta(minutes=30 * (i + 1)),
+                    ok=True,
+                    download_mbps=80.0 + i,
+                    upload_mbps=30.0,
+                    ping_ms=12.0,
+                    jitter_ms=1.0,
+                    server_name="Testserver",
+                )
+            )
         ids = {"wan": str(tgt.id), "wan2": str(tgt2.id), "ping": str(job.id)}
     return now, ids
 
@@ -181,20 +227,33 @@ def _config(now, ids, **extra) -> dict:
         "start": (now - timedelta(hours=3)).isoformat(),
         "end": now.isoformat(),
         "blocks": [
-            {"type": "wan", "id": ids["wan"], "fields": ["count", "availability", "rtt.avg"],
-             "charts": ["rtt", "loss"], "table": True, "comment": "Router im Keller"},
+            {
+                "type": "wan",
+                "id": ids["wan"],
+                "fields": ["count", "availability", "rtt.avg"],
+                "charts": ["rtt", "loss"],
+                "table": True,
+                "comment": "Router im Keller",
+            },
             {"type": "ping", "id": ids["ping"], "fields": ["loss_pct"], "charts": ["rtt"]},
-            {"type": "speedtest", "id": "all", "fields": ["down.avg", "down_share"], "charts": ["down"],
-             "params": {"expected_down": 100}},
+            {
+                "type": "speedtest",
+                "id": "all",
+                "fields": ["down.avg", "down_share"],
+                "charts": ["down"],
+                "params": {"expected_down": 100},
+            },
         ],
-        "overlays": [{
-            "title": "Latenz im Vergleich",
-            "series": [
-                {"type": "wan", "id": ids["wan"], "metric": "rtt"},
-                {"type": "wan", "id": ids["wan2"], "metric": "rtt"},
-                {"type": "ping", "id": ids["ping"], "metric": "rtt"},
-            ],
-        }],
+        "overlays": [
+            {
+                "title": "Latenz im Vergleich",
+                "series": [
+                    {"type": "wan", "id": ids["wan"], "metric": "rtt"},
+                    {"type": "wan", "id": ids["wan2"], "metric": "rtt"},
+                    {"type": "ping", "id": ids["ping"], "metric": "rtt"},
+                ],
+            }
+        ],
     }
     cfg.update(extra)
     return cfg
@@ -261,18 +320,28 @@ def test_preview_create_verify(admin, report_data):
 
 def test_overlay_unit_mismatch_rejected(admin, report_data):
     now, ids = report_data
-    cfg = _config(now, ids, overlays=[{"series": [
-        {"type": "wan", "id": ids["wan"], "metric": "rtt"},
-        {"type": "wan", "id": ids["wan"], "metric": "loss"},
-    ]}])
+    cfg = _config(
+        now,
+        ids,
+        overlays=[
+            {
+                "series": [
+                    {"type": "wan", "id": ids["wan"], "metric": "rtt"},
+                    {"type": "wan", "id": ids["wan"], "metric": "loss"},
+                ]
+            }
+        ],
+    )
     r = admin.post("/api/reports/custom/preview", json=cfg)
     assert r.status_code == 400 and "gleicher Einheit" in r.json()["detail"]
 
 
 def test_invalid_range_and_empty(admin, report_data):
     now, ids = report_data
-    r = admin.post("/api/reports/custom/preview", json=_config(now, ids, start=now.isoformat(),
-                                                               end=(now - timedelta(hours=1)).isoformat()))
+    r = admin.post(
+        "/api/reports/custom/preview",
+        json=_config(now, ids, start=now.isoformat(), end=(now - timedelta(hours=1)).isoformat()),
+    )
     assert r.status_code == 400
     r = admin.post("/api/reports/custom/preview", json=_config(now, ids, blocks=[], overlays=[]))
     assert r.status_code == 400
@@ -306,3 +375,40 @@ def test_render_sanitizes_color_and_class():
         [{"label": "a", "color": '"><script>', "points": [[0.0, 1.0, 1.0, 1.0]]}], t0=0, t1=60, unit="ms"
     )
     assert "<script>" not in svg
+
+
+def test_chart_fits_to_data_span_and_ignores_far_threshold():
+    day = 86400.0
+    pts = [[5 * day + i * 60.0, 20.0 + (i % 3), 18.0, 25.0] for i in range(600)]
+    svg = rc.line_chart(
+        [{"label": "a", "color": "#1f5fbf", "points": pts}],
+        t0=0.0,
+        t1=7 * day,
+        unit="ms",
+        threshold=100.0,
+        threshold_label="Schwelle 100 ms",
+    )
+    assert "nicht erreicht" in svg  # Schwelle streckt die Achse nicht
+    assert ">100<" not in svg
+    # x-Achse beginnt am ersten Messwert, nicht am Berichtsbeginn
+    assert ">01.01.<" not in svg
+
+
+def test_y_scale_lifts_baseline_for_values_far_from_zero():
+    bottom, top, ticks = rc.y_scale(230.0, 260.0, zero=False)
+    assert bottom > 0 and top >= 260 and ticks[0] == bottom
+    assert rc.y_scale(230.0, 260.0, zero=True)[0] == 0.0
+
+
+def test_min_threshold_always_drawn():
+    pts = [[i * 3600.0, 80.0, 80.0, 80.0] for i in range(10)]
+    svg = rc.line_chart(
+        [{"label": "d", "color": "#1f5fbf", "points": pts}],
+        t0=0.0,
+        t1=36000.0,
+        unit="Mbit/s",
+        threshold=250.0,
+        threshold_label="vereinbart",
+        threshold_min=True,
+    )
+    assert "stroke-dasharray" in svg and "nicht erreicht" not in svg

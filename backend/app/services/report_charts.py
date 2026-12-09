@@ -34,8 +34,8 @@ PALETTE: tuple[str, ...] = (
     "#a0522d",  # Braun
 )
 
-W, H = 760, 230
-ML, MR, MT, MB = 52, 14, 12, 30  # Ränder (links, rechts, oben, unten)
+W, H = 760, 240
+ML, MR, MT, MB = 56, 16, 14, 32  # Ränder (links, rechts, oben, unten)
 
 _TIME_STEPS = (
     60,
@@ -84,6 +84,8 @@ def bucketize(points: list[tuple[float, float | None]], t0: float, t1: float, n:
     pts.sort(key=lambda p: p[0])
     if len(pts) <= n or t1 <= t0:
         return [[round(t, 3), v, v, v] for t, v in pts]
+    # Eimer nur über die Spanne mit Messwerten legen (feinere Auflösung bei Teilzeiträumen).
+    t0, t1 = pts[0][0], max(pts[-1][0], pts[0][0] + 1)
     width = (t1 - t0) / n
     acc: dict[int, list[float]] = {}
     for t, v in pts:
@@ -102,6 +104,7 @@ def merge_buckets(rows: list[list], t0: float, t1: float, n: int = 480) -> list[
     rows.sort(key=lambda r: r[0])
     if len(rows) <= n or t1 <= t0:
         return rows
+    t0, t1 = rows[0][0], max(rows[-1][0], rows[0][0] + 1)
     width = (t1 - t0) / n
     acc: dict[int, list[list]] = {}
     for r in rows:
@@ -151,6 +154,44 @@ def y_ticks(vmax: float, count: int = 5) -> tuple[float, list[float]]:
     return top, ticks
 
 
+def _nice_step(raw: float) -> float:
+    if raw <= 0:
+        return 1.0
+    exp = math.floor(math.log10(raw))
+    base = 10**exp
+    for m in (1, 2, 2.5, 5, 10):
+        if raw <= m * base + 1e-12:
+            return m * base
+    return 10 * base
+
+
+def y_scale(lo: float, hi: float, *, zero: bool = True, count: int = 5) -> tuple[float, float, list[float]]:
+    """Runde Achse für den Wertebereich ``lo..hi``.
+
+    ``zero``: Achse beginnt bei 0. Sonst wird die Untergrenze angehoben, wenn die Werte weit
+    von 0 entfernt liegen (z. B. Download 230–250 Mbit/s) – Schwankungen bleiben so sichtbar.
+    """
+    lo, hi = min(lo, hi), max(lo, hi)
+    if not zero and lo > 0 and lo > hi * 0.5:
+        pad = max((hi - lo) * 0.15, hi * 0.02)
+        lo = max(0.0, lo - pad)
+        hi = hi + pad
+    else:
+        lo = 0.0
+        hi = hi * 1.08 if hi > 0 else 1.0
+    if hi - lo < 1e-9:
+        hi = lo + 1.0
+    step = _nice_step((hi - lo) / count)
+    bottom = math.floor(lo / step + 1e-9) * step
+    top = math.ceil(hi / step - 1e-9) * step
+    ticks = []
+    v = bottom
+    while v <= top + 1e-9:
+        ticks.append(round(v, 10))
+        v += step
+    return bottom, top, ticks
+
+
 def _fmt_num(v: float) -> str:
     if v == 0:
         return "0"
@@ -185,6 +226,14 @@ def _fmt_tick(t: float, step: int, span: float) -> str:
     if span <= 86400:
         return d.strftime("%H:%M")
     return d.strftime("%d.%m. %H:%M")
+
+
+def _tick_label(t: float, step: int, span: float, last_day: str) -> str:
+    """Wie :func:`_fmt_tick`, bei Kurzzeit-Achsen aber mit Datum am ersten Tick und bei Tageswechsel."""
+    d = datetime.fromtimestamp(t, TZ)
+    if step < 86400 and span <= 86400 and d.strftime("%d.%m.") != last_day:
+        return d.strftime("%d.%m. %H:%M")
+    return _fmt_tick(t, step, span)
 
 
 # --------------------------------------------------------------------------- #
@@ -231,50 +280,73 @@ def line_chart(
     area: bool = False,
     height: int = H,
     cid: str = "c0",
+    threshold_min: bool = False,
+    fit: bool = True,
 ) -> str:
     """Zeitreihen-Diagramm als SVG.
 
     ``series``: ``[{"label", "color", "points": [[t, avg, min, max], ...]}]``.
     ``band`` zeichnet je Serie den Min/Max-Bereich halbtransparent (nur sinnvoll bei
     einer Serie), ``area`` füllt die Fläche unter der Linie leicht ein.
+
+    ``fit``: x-Achse nur über die Zeitspanne mit Messwerten (innerhalb ``t0..t1``),
+    y-Achse auf die Messwerte skaliert. Eine Schwelle weit außerhalb der Werte streckt
+    die Achse nicht, sondern wird als Hinweis notiert; ``threshold_min`` (vereinbarte
+    Mindestrate) wird dagegen immer eingezeichnet.
     """
     h = height
     pw, ph = W - ML - MR, h - MT - MB
     if t1 <= t0:
         t1 = t0 + 60
 
-    vmax = 0.0
-    has_data = False
-    for s in series:
-        for p in s["points"]:
+    vals: list[float] = []
+    times: list[float] = []
+    for s_ in series:
+        for p in s_["points"]:
             if p[1] is None:
                 continue
-            has_data = True
-            hi = p[3] if band and p[3] is not None else p[1]
-            vmax = max(vmax, hi)
+            times.append(p[0])
+            vals.append(p[1])
+            if band:
+                vals.extend(v for v in (p[2], p[3]) if v is not None)
+    has_data = bool(vals)
+    if fit and times:
+        d0, d1 = min(times), max(times)
+        if d1 - d0 < (t1 - t0) * 0.98:
+            pad = max((d1 - d0) * 0.02, 60.0)
+            t0, t1 = max(t0, d0 - pad), min(t1, d1 + pad)
+            if t1 <= t0:
+                t0, t1 = d0 - 300, d0 + 300
+
+    lo, hi = (min(vals), max(vals)) if vals else (0.0, 1.0)
+    th_note = ""
     if threshold is not None and has_data:
-        vmax = max(vmax, threshold)
-    top, yt = y_ticks(vmax)
-    if unit == "%" and top > 100 and vmax <= 100:
-        top, yt = 100.0, [0.0, 20.0, 40.0, 60.0, 80.0, 100.0]
+        if threshold_min or hi * 0.5 <= threshold <= hi * 1.6 or (not fit):
+            lo, hi = min(lo, threshold), max(hi, threshold)
+        elif threshold > hi:
+            th_note = f"{threshold_label} – nicht erreicht" if threshold_label else ""
+    zero = unit == "%" or not fit or (threshold is not None and threshold == 0)
+    bottom, top, yt = y_scale(lo, hi, zero=zero)
+    if unit == "%" and top > 100 and hi <= 100:
+        bottom, top, yt = 0.0, 100.0, [0.0, 20.0, 40.0, 60.0, 80.0, 100.0]
 
     def x(t: float) -> float:
         return ML + (t - t0) / (t1 - t0) * pw
 
     def y(v: float) -> float:
-        return MT + ph - (min(max(v, 0.0), top) / top) * ph
+        return MT + ph - ((min(max(v, bottom), top) - bottom) / (top - bottom)) * ph
 
     out: list[str] = [
         f'<svg class="chart" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {h}" '
         f'width="{W}" height="{h}" '
-        'font-family="Segoe UI, Arial, Liberation Sans, DejaVu Sans, sans-serif" font-size="10">',
+        'font-family="Segoe UI, Arial, Liberation Sans, DejaVu Sans, sans-serif" font-size="11">',
         f'<rect x="{ML}" y="{MT}" width="{pw}" height="{ph}" fill="#ffffff" stroke="#c9d2db" '
         'stroke-width="0.8"/>',
     ]
     # Y-Gitter + Beschriftung
     for v in yt:
         yy = y(v)
-        if 0 < v < top:
+        if bottom < v < top:
             out.append(
                 f'<line x1="{ML}" y1="{yy:.1f}" x2="{ML + pw}" y2="{yy:.1f}" '
                 'stroke="#e6eaef" stroke-width="0.8"/>'
@@ -288,6 +360,7 @@ def line_chart(
     )
     # X-Gitter + Beschriftung
     step, xt = time_ticks(t0, t1)
+    last_day = ""
     for t in xt:
         xx = x(t)
         out.append(
@@ -295,10 +368,18 @@ def line_chart(
             'stroke="#eef1f4" stroke-width="0.8"/>'
         )
         out.append(f'<line x1="{xx:.1f}" y1="{MT + ph}" x2="{xx:.1f}" y2="{MT + ph + 4}" stroke="#8b99a8"/>')
+        label = _tick_label(t, step, t1 - t0, last_day)
+        half = len(label) * 3.1
+        anchor = "middle"
+        if xx + half > W - 2:
+            anchor = "end"
+        elif xx - half < ML - 20:
+            anchor = "start"
+        lx = min(xx, W - 2.0) if anchor == "end" else xx
         out.append(
-            f'<text x="{xx:.1f}" y="{MT + ph + 16}" text-anchor="middle" fill="#5e6e7f">'
-            f"{_fmt_tick(t, step, t1 - t0)}</text>"
+            f'<text x="{lx:.1f}" y="{MT + ph + 17}" text-anchor="{anchor}" fill="#5e6e7f">{label}</text>'
         )
+        last_day = datetime.fromtimestamp(t, TZ).strftime("%d.%m.")
 
     if not has_data:
         out.append(
@@ -322,7 +403,7 @@ def line_chart(
                     f"{x(p[0]):.1f},{y(p[2] if p[2] is not None else p[1]):.1f}" for p in reversed(seg)
                 )
                 out.append(
-                    f'<polygon points="{upper} {lower}" fill="{col}" fill-opacity="0.16" stroke="none"/>'
+                    f'<polygon points="{upper} {lower}" fill="{col}" fill-opacity="0.18" stroke="none"/>'
                 )
             if area and len(seg) > 1:
                 line = " ".join(f"{x(p[0]):.1f},{y(p[1]):.1f}" for p in seg)
@@ -337,7 +418,7 @@ def line_chart(
             else:
                 line = " ".join(f"{x(p[0]):.1f},{y(p[1]):.1f}" for p in seg)
                 out.append(
-                    f'<polyline points="{line}" fill="none" stroke="{col}" stroke-width="1.5" '
+                    f'<polyline points="{line}" fill="none" stroke="{col}" stroke-width="1.8" '
                     'stroke-linejoin="round" stroke-linecap="round"/>'
                 )
         n_pts = sum(1 for p in pts if p[1] is not None)
@@ -350,15 +431,26 @@ def line_chart(
                     )
     out.append("</g>")
 
-    if threshold is not None and 0 < threshold <= top:
+    if th_note:
+        out.append(
+            f'<text x="{ML + pw - 6}" y="{MT + 13}" text-anchor="end" fill="#8a600a" font-size="10">'
+            f"{html.escape(th_note)}</text>"
+        )
+    if threshold is not None and bottom <= threshold <= top and not th_note:
         ty = y(threshold)
         out.append(
             f'<line x1="{ML}" y1="{ty:.1f}" x2="{ML + pw}" y2="{ty:.1f}" stroke="#c98e12" '
             'stroke-width="1" stroke-dasharray="5 3"/>'
         )
         if threshold_label:
+            lw = len(threshold_label) * 5.6 + 8
+            ly = ty - 15 if ty - 15 > MT else ty + 3
             out.append(
-                f'<text x="{ML + pw - 4}" y="{ty - 4:.1f}" text-anchor="end" fill="#8a600a" font-size="9">'
+                f'<rect x="{ML + pw - lw - 2:.1f}" y="{ly:.1f}" width="{lw:.1f}" height="13" rx="2" '
+                'fill="#ffffff" fill-opacity="0.92" stroke="#e8d4a8" stroke-width="0.6"/>'
+            )
+            out.append(
+                f'<text x="{ML + pw - 6}" y="{ly + 9.5:.1f}" text-anchor="end" fill="#8a600a" font-size="10">'
                 f"{html.escape(threshold_label)}</text>"
             )
     out.append("</svg>")

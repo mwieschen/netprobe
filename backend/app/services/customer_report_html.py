@@ -198,6 +198,7 @@ def _chart(
         area=area,
         height=height,
         cid=cid,
+        threshold_min=type_key == "speedtest",
     )
 
 
@@ -328,7 +329,7 @@ def _overlay(snapshot: dict, idx: int, ov: dict) -> str:
                 params=src.get("params"),
                 band=bool(m and m.band),
                 area=True,
-                height=170,
+                height=200,
             )
             parts.append(f"<figure>{cap}{chart}</figure>")
     parts.append("</div>")
@@ -476,7 +477,7 @@ def _block(snapshot: dict, idx: int, b: dict) -> str:
             params=params,
             band=m.band,
             area=True,
-            height=190,
+            height=220,
         )
         parts.append(
             f'<figure><div class="cap">{_e(m.label)} <span class="sub">({_e(m.unit)})</span></div>'
