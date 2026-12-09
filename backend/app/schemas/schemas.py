@@ -328,6 +328,14 @@ class ReportOut(ORMModel):
     pdf_url: str | None = None
     key_metrics: list[KeyMetric] = []
     interpretations: list[Interpretation] = []
+    # Kundenbericht
+    kind: str = "capture"
+    report_no: str | None = None
+    sha256: str | None = None
+    period_start: datetime | None = None
+    period_end: datetime | None = None
+    verdict: dict | None = None
+    config: dict | None = None
 
 
 class ReportPreview(BaseModel):
@@ -335,6 +343,76 @@ class ReportPreview(BaseModel):
     sections: list[str]
     key_metrics: list[KeyMetric]
     interpretations: list[Interpretation]
+
+
+# --- Kundenbericht ---
+class CustomReportBlock(BaseModel):
+    type: str = Field(min_length=1, max_length=32)
+    id: str = Field(min_length=1, max_length=300)
+    fields: list[str] = Field(default_factory=list, max_length=40)
+    charts: list[str] = Field(default_factory=list, max_length=10)
+    table: bool = False
+    outages: bool = True
+    findings: bool = True
+    hops: bool = True
+    comment: str = Field(default="", max_length=4000)
+    params: dict[str, float | None] = Field(default_factory=dict)
+
+
+class CustomReportOverlaySeries(BaseModel):
+    type: str = Field(min_length=1, max_length=32)
+    id: str = Field(min_length=1, max_length=300)
+    metric: str = Field(min_length=1, max_length=32)
+
+
+class CustomReportOverlay(BaseModel):
+    title: str = Field(default="", max_length=200)
+    individual: bool = True
+    series: list[CustomReportOverlaySeries] = Field(min_length=1, max_length=10)
+
+
+class CustomReportConfig(BaseModel):
+    title: str = Field(default="Prüfbericht Netzwerkqualität", max_length=200)
+    customer: str = Field(default="", max_length=200)
+    location: str = Field(default="", max_length=200)
+    reference: str = Field(default="", max_length=200)
+    tester: str = Field(default="", max_length=200)
+    conclusion: str = Field(default="", max_length=8000)
+    notes: str = Field(default="", max_length=8000)
+    start: datetime
+    end: datetime
+    blocks: list[CustomReportBlock] = Field(default_factory=list, max_length=40)
+    overlays: list[CustomReportOverlay] = Field(default_factory=list, max_length=12)
+    show_summary: bool = True
+    show_findings: bool = True
+    show_method: bool = True
+    show_signature: bool = True
+
+
+class CustomReportPreview(BaseModel):
+    html: str
+    verdict: dict
+    findings: int
+
+
+class ReportProfile(BaseModel):
+    company: str = Field(default="", max_length=500)
+    company_address: str = Field(default="", max_length=500)
+    tester: str = Field(default="", max_length=500)
+    footer_note: str = Field(default="", max_length=500)
+
+
+class ReportVerify(BaseModel):
+    report_id: int
+    report_no: str | None
+    sha256: str | None
+    computed_sha256: str
+    data_ok: bool
+    html_sha256: str | None
+    computed_html_sha256: str | None
+    html_ok: bool
+    pdf_present: bool
+    ok: bool
 
 
 # --- VoIP / 3CX ---

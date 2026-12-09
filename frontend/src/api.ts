@@ -527,6 +527,82 @@ export interface Report {
   pdf_url: string | null;
   key_metrics: KeyMetric[];
   interpretations: Interpretation[];
+  kind: "capture" | "custom";
+  report_no: string | null;
+  sha256: string | null;
+  period_start: string | null;
+  period_end: string | null;
+  verdict: { level: "ok" | "warn" | "fail"; text: string } | null;
+  config: CustomReportConfig | null;
+}
+
+// --- Kundenbericht ---
+export interface ReportTypeMetric { key: string; label: string; unit: string }
+export interface ReportTypeField { key: string; label: string; default: boolean }
+export interface ReportTypeSpec {
+  type: string;
+  label: string;
+  metrics: ReportTypeMetric[];
+  fields: ReportTypeField[];
+  default_charts: string[];
+  params: { key: string; label: string }[];
+}
+export interface ReportSourceItem { id: string; name: string; detail: string; count: number }
+export interface ReportCatalog {
+  types: ReportTypeSpec[];
+  sources: { type: string; label: string; items: ReportSourceItem[] }[];
+}
+export interface CustomReportBlock {
+  type: string;
+  id: string;
+  fields: string[];
+  charts: string[];
+  table: boolean;
+  outages: boolean;
+  findings: boolean;
+  hops: boolean;
+  comment: string;
+  params: Record<string, number | null>;
+}
+export interface CustomReportOverlay {
+  title: string;
+  individual: boolean;
+  series: { type: string; id: string; metric: string }[];
+}
+export interface CustomReportConfig {
+  title: string;
+  customer: string;
+  location: string;
+  reference: string;
+  tester: string;
+  conclusion: string;
+  notes: string;
+  start: string;
+  end: string;
+  blocks: CustomReportBlock[];
+  overlays: CustomReportOverlay[];
+  show_summary: boolean;
+  show_findings: boolean;
+  show_method: boolean;
+  show_signature: boolean;
+}
+export interface CustomReportPreview {
+  html: string;
+  verdict: { level: "ok" | "warn" | "fail"; text: string };
+  findings: number;
+}
+export interface ReportProfile { company: string; company_address: string; tester: string; footer_note: string }
+export interface ReportVerify {
+  report_id: number;
+  report_no: string | null;
+  sha256: string | null;
+  computed_sha256: string;
+  data_ok: boolean;
+  html_sha256: string | null;
+  computed_html_sha256: string | null;
+  html_ok: boolean;
+  pdf_present: boolean;
+  ok: boolean;
 }
 
 export interface ReportPreview {
