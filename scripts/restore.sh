@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Stellt die SQLite-Datenbank aus einem Backup wieder her.
+# Stellt die SQLite-Datenbank aus einem Backup wieder her – und die Berichtsdateien, wenn
+# daneben das passende netprobe_<zeit>_reports.tar.gz von backup.sh liegt.
 # Verwendung: restore.sh <backup.sqlite[.gz]>
 set -euo pipefail
 
@@ -8,6 +9,7 @@ ENV_FILE="${NETPROBE_ENV_FILE:-/etc/netprobe/netprobe.env}"
 
 DATA_DIR="${NETPROBE_DATA_DIR:-/var/lib/netprobe}"
 DB="${DATA_DIR}/db.sqlite"
+REPORTS_DIR="${NETPROBE_REPORTS_DIR:-${DATA_DIR}/reports}"
 SRC="${1:?Bitte Backup-Datei angeben}"
 
 if [ ! -f "$SRC" ]; then
@@ -36,6 +38,17 @@ fi
 [ -f "$DB" ] && cp "$DB" "${DB}.pre-restore.$(date +%s)"
 mv "$TMP" "$DB"
 chown netprobe:netprobe "$DB"
+
+# Zugehörige Berichtsdateien (gleicher Zeitstempel) wiederherstellen; vorhandene Dateien
+# werden ergänzt bzw. überschrieben, nicht gelöscht.
+REPORTS_TAR="${SRC%.gz}"
+REPORTS_TAR="${REPORTS_TAR%.sqlite}_reports.tar.gz"
+if [ -f "$REPORTS_TAR" ]; then
+    mkdir -p "$REPORTS_DIR"
+    tar -xzf "$REPORTS_TAR" -C "$REPORTS_DIR" --no-same-owner
+    chown -R netprobe:netprobe "$REPORTS_DIR"
+    echo "Berichtsdateien wiederhergestellt: ${REPORTS_DIR}"
+fi
 
 echo "Starte netprobe-Dienst…"
 systemctl start netprobe

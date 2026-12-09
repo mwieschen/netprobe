@@ -246,6 +246,12 @@ APT_PACKAGES=(
     libpango-1.0-0 libpangoft2-1.0-0 fonts-dejavu-core
 )
 
+# Für Report-PDFs (WeasyPrint) empfohlen, aber nicht zwingend: Liberation-Schriften
+# (metrisch kompatibel zu Arial/Consolas -> Berichtslayout wie unter Windows) und
+# HarfBuzz-Subsetting (kleinere PDFs). Werden einzeln und fehlertolerant installiert,
+# damit ein auf einer Ubuntu-Version fehlendes Paket nie die Installation abbricht.
+OPTIONAL_APT_PACKAGES=(fonts-liberation libharfbuzz-subset0)
+
 # Gibt die noch nicht installierten Pakete aus APT_PACKAGES aus.
 _missing_packages() {
     local p
@@ -276,12 +282,32 @@ install_packages() {
         ok "Systempakete installiert."
     fi
 
+    install_optional_packages
     ensure_python
     # Node.js wird nur gebraucht, wenn das Frontend auf dem Server gebaut werden muss.
     if [ "$FRONTEND_PREBUILT" -eq 0 ] && [ "$CHANGED_FRONTEND" -eq 1 ]; then
         install_nodejs
     fi
     install_speedtest
+}
+
+install_optional_packages() {
+    local p missing=() updated=0
+    for p in "${OPTIONAL_APT_PACKAGES[@]}"; do
+        dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing+=("$p")
+    done
+    [ "${#missing[@]}" -eq 0 ] && return 0
+    for p in "${missing[@]}"; do
+        if ! apt-cache show "$p" >/dev/null 2>&1 && [ "$updated" -eq 0 ]; then
+            apt-get update -qq || true
+            updated=1
+        fi
+        if apt-get install -y -qq "$p" >/dev/null 2>&1; then
+            ok "Optionales Paket ${p} installiert."
+        else
+            warn "Optionales Paket ${p} nicht verfügbar – wird übersprungen."
+        fi
+    done
 }
 
 # Stellt sicher, dass Python + venv nutzbar sind (auch mit Python 3.14 auf 26.04).
@@ -637,6 +663,51 @@ install_python_deps() {
         warn "WeasyPrint nicht installiert; Reports werden nur als HTML erzeugt."
     fi
     echo "$new_hash" > "$STATE_DIR/deps.sha256"
+}
+
+# Report-PDFs: WeasyPrint im venv sicherstellen (auch bei Updates, bei denen sich
+# pyproject.toml nicht geändert hat – z. B. wenn die Erstinstallation mangels
+# Netzwerk/Systembibliotheken ohne WeasyPrint lief) und mit einem echten Mini-Bericht
+# (SVG-Diagramm, Seitenzähler, Umlaute) testen. Fehler sind nie fatal: netprobe erzeugt
+# Berichte dann nur als HTML (Browser: Drucken -> Als PDF speichern).
+PDF_STATUS="nicht geprüft"
+ensure_pdf_support() {
+    [ -x "$VENV_DIR/bin/python" ] || return 0
+    if ! "$VENV_DIR/bin/python" -c 'import weasyprint' >/dev/null 2>&1; then
+        log "WeasyPrint fehlt – wird für Report-PDFs nachinstalliert…"
+        if "$VENV_DIR/bin/pip" install --quiet "weasyprint>=60" >/dev/null 2>&1; then
+            ok "WeasyPrint installiert."
+        else
+            PDF_STATUS="nur HTML (WeasyPrint nicht installierbar)"
+            warn "WeasyPrint konnte nicht installiert werden – Berichte nur als HTML."
+            return 0
+        fi
+    fi
+    local out
+    out="$(mktemp --suffix=.pdf)"
+    # Als Dienstbenutzer testen: gleiche Rechte/HOME (fontconfig-Cache) wie im Betrieb.
+    chown "$APP_USER":"$APP_GROUP" "$out" 2>/dev/null || true
+    if sudo -u "$APP_USER" env HOME="$DATA_DIR" "$VENV_DIR/bin/python" -I - "$out" >/dev/null 2>&1 <<'PY'
+import sys
+from weasyprint import HTML
+html = """<!doctype html><html lang="de"><head><meta charset="utf-8"><style>
+@page { size: A4; @bottom-right { content: "Seite " counter(page) " von " counter(pages); } }
+body { font-family: 'Segoe UI', Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif; }
+</style></head><body><h1>Prüfbericht – Selbsttest äöüß</h1>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40" width="100" height="40" style="width:100%;height:auto">
+<polyline points="0,30 50,10 100,20" fill="none" stroke="#1f5fbf"/></svg></body></html>"""
+HTML(string=html).write_pdf(sys.argv[1])
+with open(sys.argv[1], "rb") as fh:
+    sys.exit(0 if fh.read(5) == b"%PDF-" else 1)
+PY
+    then
+        PDF_STATUS="verfügbar (WeasyPrint)"
+        ok "PDF-Selbsttest erfolgreich – Berichte werden zusätzlich als PDF erzeugt."
+    else
+        PDF_STATUS="nur HTML (PDF-Selbsttest fehlgeschlagen)"
+        warn "PDF-Selbsttest fehlgeschlagen – Berichte nur als HTML. Prüfen: ${VENV_DIR}/bin/python -c 'import weasyprint'"
+    fi
+    rm -f "$out"
 }
 
 # Frontend: aus dem Release-Paket vorgebaut übernehmen, sonst im Temp-Verzeichnis
@@ -1040,6 +1111,15 @@ smoke_tests() {
     else
         warn "Backend-Healthcheck fehlgeschlagen."
     fi
+    # Neue Routen vorhanden? Ohne Anmeldung muss 401 kommen (404 = alter Code läuft noch).
+    local code
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+        http://127.0.0.1:8000/api/reports/custom/profile 2>/dev/null || true)"
+    if [ "$code" = "401" ]; then
+        ok "Berichts-API (Kundenbericht) erreichbar."
+    else
+        warn "Berichts-API antwortet unerwartet (HTTP ${code:-keine Antwort})."
+    fi
     if curl -fsS --max-time 10 http://127.0.0.1/api/health 2>/dev/null | grep -q '"ok"'; then
         ok "nginx-Proxy-Healthcheck (Port 80) erfolgreich."
     else
@@ -1109,6 +1189,7 @@ print_summary() {
         echo "                    ${VENV_DIR}/bin/python -m app.cli create-admin --username ${GENERATED_ADMIN_USER} --force"
         echo
     fi
+    [ "$PDF_STATUS" != "nicht geprüft" ] && echo "  Report-PDF:     ${PDF_STATUS}"
     echo "  Weboberfläche:  http://${ip:-<server-ip>}/"
     echo "  API-Dokumentation: http://${ip:-<server-ip>}/api/docs"
     echo "  Konfiguration:  ${ENV_FILE}"
@@ -1405,7 +1486,7 @@ setup_fresh_installation() {
     step "Systempakete installieren";        install_packages
     step "Benutzer und Verzeichnisse";       setup_user_dirs; seed_speedtest_license
     step "Konfiguration";                    setup_env
-    step "Backend und Python-Umgebung";      deploy_backend; install_python_deps
+    step "Backend und Python-Umgebung";      deploy_backend; install_python_deps; ensure_pdf_support
     step "Frontend";                         deploy_frontend; deploy_clients
     step "Datenbank initialisieren (Alembic)"
     run_migrations || die "Datenbankmigration fehlgeschlagen. Details siehe oben."
@@ -1472,6 +1553,7 @@ perform_smart_update() {
     if [ "$pending" -eq 0 ]; then
         ok "Code, Frontend, Abhängigkeiten und Datenbankschema sind aktuell."
         self_heal
+        ensure_pdf_support
         deploy_clients
         smoke_tests || warn "Smoke-Tests nicht vollständig erfolgreich – siehe Hinweise oben."
         record_version
@@ -1493,6 +1575,7 @@ perform_smart_update() {
     if [ $(( CHANGED_BACKEND | CHANGED_DEPS | VENV_BROKEN )) -eq 1 ]; then
         install_python_deps
     fi
+    ensure_pdf_support
     [ "$CHANGED_FRONTEND" -eq 1 ] && deploy_frontend
     deploy_clients
 

@@ -52,7 +52,10 @@ override. Mode = fresh install if `/opt/netprobe/venv` is missing, else smart up
 installed), `python_deps_changed()`, `frontend_code_changed()` (dist md5 for release packages,
 source md5 vs. `.install-state/frontend-src.md5` for checkouts), `systemd_unit_changed()`,
 `migrations_pending()` (`alembic current` vs. `heads`). Nothing changed → `self_heal()` only, no
-restart. Otherwise `backup_current_installation()` (snapshot: DB `.backup` + `/opt/netprobe` sans
+restart. `ensure_pdf_support()` runs on every install/update (also the no-change path): pip-installs WeasyPrint
+into the venv if missing and renders a mini report as the service user (`PDF_STATUS` in the summary) — never
+fatal; `OPTIONAL_APT_PACKAGES` (fonts, harfbuzz-subset) are installed one by one, failures only warn.
+`scripts/backup.sh`/`restore.sh` also save/restore `reports_dir` (`netprobe_<ts>_reports.tar.gz`). Otherwise `backup_current_installation()` (snapshot: DB `.backup` + `/opt/netprobe` sans
 venv + config, under `/var/lib/netprobe/backups/snapshot_*`) → apply → migrate + verify → start →
 smoke test; while `UPDATE_IN_PROGRESS=1` any failure triggers `on_exit()` → `restore_snapshot()`.
 Flags: `--rebuild-frontend`, `--run-migrations`, `--backup-only`, `--rollback[=DIR]`,
@@ -181,6 +184,23 @@ sets `sampled` / `packet_count` (true count via `capinfos`).
   via **WeasyPrint** (lazy import; not a pyproject dep — the installer `pip install`s it into
   the venv, code degrades to HTML-only if missing). Files served by `download_report` are
   path-derived from the id, HTML inline / PDF attachment.
+- Kundenbericht (`Report.kind == "custom"`, page `Reports.tsx`, nav „Berichte“) — freely composed
+  customer report: per source (`"<type>:<id>"`, e.g. `wan:3`, `wachtl:<probe>:<check>`, `iperf:tcp|host`)
+  the user picks Kennzahlen, chart metrics, Ausfallliste, Messwert-Tabelle, comment; plus
+  Vergleichsdiagramme that overlay several series **of the same unit** (combined chart, then each series
+  alone in the same color — one color per source across the whole report). Split into three modules:
+  `report_spec.py` (pure: `TYPES` catalog of metrics/fields, `compute_stats`, `detect_outages`,
+  `build_table`, `evaluate`/`overall` using the existing `report_*`/`retrans_*`/`diagnostics_ping_latency_warn_ms`
+  thresholds), `report_charts.py` (pure server-side **SVG** charts — no JS, so HTML, browser print and
+  WeasyPrint PDF look identical; min/max band so verdichtete spikes/outages stay visible; `%` axes capped
+  at 100), `customer_report.py` (DB collectors per type → `build_snapshot`, `generate`, `verify`) and the
+  pure renderer `customer_report_html.py`. Flow like Routing-Analyzer: `POST /api/reports/custom/preview`
+  (watermark „ENTWURF“, nothing stored) → `POST /api/reports/custom` (`report_no` `NP-<year>-<id>`,
+  canonical-JSON snapshot in `data_json`, its SHA-256 printed in the report footer, `html_sha256` of the
+  file) → `GET /api/reports/<id>/verify` (Kontrolle: both hashes recomputed). `config_json` keeps the
+  selection („Als Vorlage“). Letterhead (company/address/tester) in KV `report_profile`
+  (`/api/reports/custom/profile`). `GET /api/reports/custom/catalog` lists sources with counts in range.
+  See `docs/kundenbericht.md`.
 - `app/api/voip.py` (`/api/voip`) + `app/models/voip.py` — `voip_service.run_test()` checks
   3CX/SIP reachability with **stdlib only** (`socket`/`ssl`): SIP `OPTIONS` ping (UDP+TCP),
   SIP-over-TLS handshake timing + cert expiry, WebRTC/HTTPS TCP ports, ICMP quality (reuses
