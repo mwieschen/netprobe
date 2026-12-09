@@ -200,6 +200,11 @@ sets `sampled` / `packet_count` (true count via `capinfos`).
   file) → `GET /api/reports/<id>/verify` (Kontrolle: both hashes recomputed). `config_json` keeps the
   selection („Als Vorlage“). Letterhead (company/address/tester) in KV `report_profile`
   (`/api/reports/custom/profile`). `GET /api/reports/custom/catalog` lists sources with counts in range.
+  Bewertungsprofile (`report_spec.PROFILES`: lan/wlan/wan/custom) apply to `PROFILE_TYPES` (ping/wan/wachtl/voip):
+  block param `profile` (empty = `auto_profile()` from the first IP in the source's `detail`, fixed RFC1918/
+  link-local/ULA list mirrored in `Reports.tsx` `autoProfile`) → `profile_thresholds()` → per-source `th` in the
+  snapshot, used by `evaluate`, chart threshold lines and the method section. Params are whitelisted by
+  `customer_report._clean_params`.
   See `docs/kundenbericht.md`.
 - `app/api/voip.py` (`/api/voip`) + `app/models/voip.py` — `voip_service.run_test()` checks
   3CX/SIP reachability with **stdlib only** (`socket`/`ssl`): SIP `OPTIONS` ping (UDP+TCP),

@@ -546,10 +546,21 @@ export interface ReportTypeSpec {
   fields: ReportTypeField[];
   default_charts: string[];
   params: { key: string; label: string }[];
+  profiles: boolean;
+}
+export interface ReportProfileSpec {
+  key: string;
+  label: string;
+  latency_warn_ms?: number;
+  latency_crit_ms?: number;
+  jitter_warn_ms?: number;
+  loss_warn_pct?: number;
+  loss_crit_pct?: number;
 }
 export interface ReportSourceItem { id: string; name: string; detail: string; count: number }
 export interface ReportCatalog {
   types: ReportTypeSpec[];
+  profiles: ReportProfileSpec[];
   sources: { type: string; label: string; items: ReportSourceItem[] }[];
 }
 export interface CustomReportBlock {
@@ -562,7 +573,7 @@ export interface CustomReportBlock {
   findings: boolean;
   hops: boolean;
   comment: string;
-  params: Record<string, number | null>;
+  params: Record<string, number | string | null>;
 }
 export interface CustomReportOverlay {
   title: string;

@@ -40,6 +40,31 @@ HTML-Datei nach. Stimmt die Prüfsumme im vorgelegten Bericht mit der in netprob
 Bericht nicht verändert. Der Bericht bleibt auch vollständig, wenn die Rohdaten später durch die
 Retention gelöscht werden.
 
+## Bewertungsprofile
+
+Latenz, Jitter und Paketverlust von Dauerping, WAN-Tests, Wachtl-Messungen und VoIP werden je Test
+nach einem **Bewertungsprofil** beurteilt (Auswahl im Baukasten unter „Inhalt je Test“). Standard ist
+„Automatisch“: Ziele mit privater bzw. Link-local-Adresse (10/8, 172.16/12, 192.168/16, 169.254/16,
+fc00::/7, fe80::/10) gelten als LAN, alles andere als Internet/WAN.
+
+| Profil | Latenz ø auffällig / kritisch | Jitter ø auffällig | Verlust auffällig / kritisch |
+|---|---|---|---|
+| LAN (Kabel) | > 10 ms / > 30 ms | > 5 ms | > 0,1 % / ab 1 % |
+| WLAN | > 30 ms / > 80 ms | > 15 ms | > 0,5 % / ab 2 % |
+| Internet / WAN | zentrale Schwellen (s. u.) | zentral | zentral / ab 5 % bzw. 5 × Schwelle |
+| Eigene Werte | frei; leere Felder = zentraler Wert | | |
+
+Hintergrund: Für Sprache sind nach ITU-T G.114 bis 150 ms Laufzeit (eine Richtung) gut; davon
+gehen Codec und Jitter-Puffer ab, der Rest gehört Internet und Anlage. Im LAN sollte die Laufzeit
+daher praktisch null sein – die zentrale Schwelle (100 ms) ist dort ungeeignet.
+
+ICMP-Werte zu Endgeräten (z. B. Telefonen) sind mit Vorsicht zu lesen: Geräte beantworten Pings
+nachrangig und begrenzen sie teils, Sprache läuft dagegen meist priorisiert (DSCP EF). Aussagekräftig
+sind Mittelwert, 95 %-Perzentil und Verlust sowie der **Vergleich gleicher Geräte** – nicht einzelne
+Spitzen. Belastbaren Nachweis für Sprache liefert die Wachtl-Prüfart **rtp** (MOS, Jitter, Verlust).
+
+Das gewählte Profil steht im Bericht unter jedem Test und unter „Messverfahren“.
+
 ## Sicherung
 
 `scripts/backup.sh` sichert neben der Datenbank auch die Berichtsdateien
@@ -49,7 +74,7 @@ die Prüfsumme der Messdaten bleibt aber nachrechenbar.
 
 ## Bewertung
 
-Die automatische Bewertung nutzt die vorhandenen Schwellwerte aus `/etc/netprobe/netprobe.env`
+Die automatische Bewertung nutzt – soweit kein Bewertungsprofil greift – die vorhandenen Schwellwerte aus `/etc/netprobe/netprobe.env`
 (`NETPROBE_REPORT_PING_LOSS_WARN_PCT`, `NETPROBE_REPORT_JITTER_WARN_MS`,
 `NETPROBE_DIAGNOSTICS_PING_LATENCY_WARN_MS`, `NETPROBE_REPORT_UDP_LOSS_WARN_PCT`,
 `NETPROBE_REPORT_TCP_RETRANSMIT_WARN`, `NETPROBE_REPORT_MTU_INFO_BELOW`,

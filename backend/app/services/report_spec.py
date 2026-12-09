@@ -273,6 +273,104 @@ SEVERITY_ORDER = {"critical": 3, "warning": 2, "info": 1, "ok": 0}
 SEVERITY_LABEL = {"critical": "Kritisch", "warning": "Auffällig", "info": "Hinweis", "ok": "In Ordnung"}
 
 
+# --------------------------------------------------------------------------- #
+# Bewertungsprofile (Latenz/Jitter/Verlust je Netzabschnitt)
+# --------------------------------------------------------------------------- #
+
+PROFILE_TYPES = ("ping", "wan", "wachtl", "voip")
+"""Testarten, deren Latenz/Jitter/Verlust nach Profil bewertet werden."""
+
+PROFILES: dict[str, dict] = {
+    # Hin- und Rückweg (ICMP). Im LAN ist die Laufzeit praktisch null – fast das ganze
+    # Laufzeit-Budget für Sprache (ITU-T G.114) entfällt auf Internet und Anlage.
+    "lan": {
+        "label": "LAN (Kabel)",
+        "latency_warn_ms": 10.0,
+        "latency_crit_ms": 30.0,
+        "jitter_warn_ms": 5.0,
+        "loss_warn_pct": 0.1,
+        "loss_crit_pct": 1.0,
+    },
+    "wlan": {
+        "label": "WLAN",
+        "latency_warn_ms": 30.0,
+        "latency_crit_ms": 80.0,
+        "jitter_warn_ms": 15.0,
+        "loss_warn_pct": 0.5,
+        "loss_crit_pct": 2.0,
+    },
+    "wan": {"label": "Internet / WAN"},  # zentrale Schwellen aus der Konfiguration
+    "custom": {"label": "Eigene Werte"},
+}
+PROFILE_KEYS = ("latency_warn_ms", "latency_crit_ms", "jitter_warn_ms", "loss_warn_pct", "loss_crit_pct")
+PROFILE_PARAM_KEYS = ("profile", *(f"custom_{k}" for k in PROFILE_KEYS))
+
+
+def _lan_nets() -> tuple:
+    import ipaddress
+
+    # Bewusst feste Liste (wie im Baukasten): ipaddress.is_private zählt auch
+    # Dokumentations-/Testnetze (z. B. 203.0.113.0/24) dazu.
+    return tuple(
+        ipaddress.ip_network(n)
+        for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10")
+    )
+
+
+_LAN_NETS = _lan_nets()
+
+
+def auto_profile(host: str | None) -> str:
+    """Ziel im eigenen Netz (private/Link-local-Adresse) → LAN, sonst Internet/WAN.
+
+    ``host`` darf ein beschreibender Text sein („Standort A · Ziel 192.168.1.20“); die
+    erste darin gefundene IP-Adresse entscheidet. Hostnamen gelten als Internet/WAN.
+    """
+    import ipaddress
+
+    for raw in (host or "").replace(",", " ").split():
+        token = raw.strip("[]()")
+        if token.count(":") == 1 and "." in token:  # IPv4 mit Port
+            token = token.split(":")[0]
+        try:
+            ip = ipaddress.ip_address(token)
+        except ValueError:
+            continue
+        return "lan" if any(ip in net for net in _LAN_NETS if ip.version == net.version) else "wan"
+    return "wan"
+
+
+def profile_thresholds(base: dict, type_key: str, params: dict, host: str | None) -> tuple[str, dict]:
+    """Wirksame Schwellen einer Quelle: zentrale Werte, überlagert vom Bewertungsprofil."""
+    th = dict(base)
+    th["loss_crit_pct"] = max(5.0, base["loss_warn_pct"] * 5)
+    th["latency_crit_ms"] = None
+    if type_key not in PROFILE_TYPES:
+        return "", th
+    key = str(params.get("profile") or "") or auto_profile(host)
+    if key not in PROFILES:
+        key = "wan"
+    if key == "custom":
+        for k in PROFILE_KEYS:
+            v = params.get(f"custom_{k}")
+            if v not in (None, ""):
+                th[k] = float(v)
+    else:
+        th.update({k: v for k, v in PROFILES[key].items() if k in PROFILE_KEYS})
+    return key, th
+
+
+def profile_text(key: str, th: dict) -> str:
+    """Kurzbeschreibung für den Bericht, z. B. „LAN (Kabel): Latenz ø > 10 ms …“."""
+    lat = f"Latenz ø > {fmt('ms', th['latency_warn_ms'])}"
+    if th.get("latency_crit_ms"):
+        lat += f" (kritisch > {fmt('ms', th['latency_crit_ms'])})"
+    return (
+        f"{PROFILES[key]['label']}: {lat}, Jitter ø > {fmt('ms', th['jitter_warn_ms'])}, "
+        f"Verlust > {fmt('pct', th['loss_warn_pct'])} (kritisch ab {fmt('pct', th['loss_crit_pct'])})"
+    )
+
+
 def catalog() -> list[dict]:
     """Für die Oberfläche: Testarten mit Metriken, Kennzahlen und Parametern."""
     return [
@@ -283,8 +381,17 @@ def catalog() -> list[dict]:
             "fields": [{"key": f.key, "label": f.label, "default": f.default} for f in t.fields],
             "default_charts": list(t.default_charts),
             "params": [{"key": p.key, "label": p.label} for p in t.params],
+            "profiles": t.key in PROFILE_TYPES,
         }
         for t in TYPES.values()
+    ]
+
+
+def profiles_catalog() -> list[dict]:
+    """Für die Oberfläche: Profile mit ihren Schwellen (``wan``/``custom`` ohne feste Werte)."""
+    return [
+        {"key": k, "label": v["label"], **{x: v[x] for x in PROFILE_KEYS if x in v}}
+        for k, v in PROFILES.items()
     ]
 
 
@@ -520,9 +627,13 @@ def build_table(
                 cells.append(fmt(m.kind, v[0]) if v and v[0] is not None else "–")
             cells.append(r.get("note") or "")
             lvl = "ok" if r.get("ok") else "fail" if r.get("ok") is False else ""
-            if lvl == "ok" and minimums and any(
-                r["v"].get(k) and r["v"][k][0] is not None and r["v"][k][0] < lim
-                for k, lim in minimums.items()
+            if (
+                lvl == "ok"
+                and minimums
+                and any(
+                    r["v"].get(k) and r["v"][k][0] is not None and r["v"][k][0] < lim
+                    for k, lim in minimums.items()
+                )
             ):
                 lvl = "warn"
             rows.append({"cells": cells, "level": lvl})
@@ -578,7 +689,7 @@ def evaluate(
         return [_f("info", f"{name}: keine Messwerte im Berichtszeitraum")]
 
     loss_warn = th["loss_warn_pct"]
-    loss_crit = max(5.0, loss_warn * 5)
+    loss_crit = th.get("loss_crit_pct") or max(5.0, loss_warn * 5)
 
     def loss_check(v: float | None, what: str) -> None:
         if v is None:
@@ -627,7 +738,16 @@ def evaluate(
 
     def latency_check(key: str, what: str) -> None:
         v = stats.get(key)
-        if v is not None and v > th["latency_warn_ms"]:
+        crit = th.get("latency_crit_ms")
+        if v is not None and crit and v > crit:
+            out.append(
+                _f(
+                    "critical",
+                    f"{name}: sehr hohe {what} ({fmt('ms', v)})",
+                    f"Mittelwert über der kritischen Schwelle von {fmt('ms', crit)}.",
+                )
+            )
+        elif v is not None and v > th["latency_warn_ms"]:
             out.append(
                 _f(
                     "warning",
@@ -722,6 +842,8 @@ def evaluate(
         avail_check()
         if type_key == "voip":
             loss_check(stats.get("loss.avg"), "Der mittlere Paketverlust")
+            latency_check("rtt.avg", "Latenz zur Anlage")
+            jitter_check("jitter.avg")
             days = stats.get("cert_days")
             if days is not None and days < 30:
                 out.append(
@@ -798,7 +920,7 @@ def overall(findings: list[dict], has_data: bool) -> dict:
 
 def threshold_for(type_key: str, metric: str, th: dict, params: dict) -> tuple[float | None, str]:
     """Bezugslinie im Diagramm (Schwelle bzw. vereinbarte Rate)."""
-    if metric in ("rtt", "lat", "ping") and type_key != "voip":
+    if metric in ("rtt", "lat", "ping"):
         return th["latency_warn_ms"], f"Schwelle {fmt('ms', th['latency_warn_ms'])}"
     if metric in ("loss", "lost"):
         lim = th["udp_loss_warn_pct"] if metric == "lost" else th["loss_warn_pct"]

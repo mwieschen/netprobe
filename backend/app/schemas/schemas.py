@@ -356,7 +356,8 @@ class CustomReportBlock(BaseModel):
     findings: bool = True
     hops: bool = True
     comment: str = Field(default="", max_length=4000)
-    params: dict[str, float | None] = Field(default_factory=dict)
+    # Zahlen (z. B. vereinbarte Rate, eigene Schwellen) bzw. "profile" als Text.
+    params: dict[str, float | str | None] = Field(default_factory=dict)
 
 
 class CustomReportOverlaySeries(BaseModel):

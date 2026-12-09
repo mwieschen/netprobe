@@ -47,6 +47,9 @@ from app.models.wan import WanResult, WanTarget
 from app.services import kvstore, ping_history, wachtl_service
 from app.services.report_charts import color, merge_buckets
 from app.services.report_spec import (
+    PROFILE_PARAM_KEYS,
+    PROFILE_TYPES,
+    PROFILES,
     SEVERITY_ORDER,
     TYPES,
     build_table,
@@ -54,6 +57,7 @@ from app.services.report_spec import (
     detect_outages,
     evaluate,
     overall,
+    profile_thresholds,
 )
 
 log = get_logger("netprobe.customer_report")
@@ -101,6 +105,31 @@ def _rec(t: float, ok: bool | None, v: dict, note: str = "", w: int = 1, lost: i
         "w": w,
         "lost": lost,
     }
+
+
+def _clean_params(spec, params: dict) -> dict:
+    """Nur bekannte Parameter übernehmen; Zahlen prüfen, Profil gegen die Liste."""
+    out: dict = {}
+    numeric = {p.key for p in spec.params}
+    if spec.key in PROFILE_TYPES:
+        numeric |= {k for k in PROFILE_PARAM_KEYS if k != "profile"}
+        prof = params.get("profile")
+        if prof not in (None, ""):
+            if prof not in PROFILES:
+                raise CustomReportError(f"Unbekanntes Bewertungsprofil '{prof}'.")
+            out["profile"] = prof
+    for k in numeric:
+        v = params.get(k)
+        if v in (None, ""):
+            continue
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            raise CustomReportError(f"Ungültiger Wert für '{k}'.") from None
+        if not (0 <= f <= 1_000_000):
+            raise CustomReportError(f"Wert für '{k}' außerhalb des zulässigen Bereichs.")
+        out[k] = f
+    return out
 
 
 def thresholds() -> dict:
@@ -655,7 +684,7 @@ def build_snapshot(db: Session, config: dict, *, report_no: str = "ENTWURF") -> 
                 raise CustomReportError(f"Unbekannte Messgröße '{m}' für {spec.label}.")
             needed[k]["metrics"].add(m)
         if params:
-            needed[k]["params"].update({p: v for p, v in params.items() if v not in (None, "")})
+            needed[k]["params"].update(_clean_params(spec, params))
         return k
 
     clean_overlays = []
@@ -722,7 +751,10 @@ def build_snapshot(db: Session, config: dict, *, report_no: str = "ENTWURF") -> 
             m: merge_buckets([[r["t"], *r["v"][m]] for r in recs if m in r["v"]], t0, t1, CHART_POINTS)
             for m in sorted(n["metrics"])
         }
+        prof, src_th = profile_thresholds(th, n["type"], n["params"], detail)
         sources[k] = {
+            "profile": prof,
+            "th": src_th,
             "type": n["type"],
             "id": n["id"],
             "type_label": spec.label,
@@ -754,7 +786,7 @@ def build_snapshot(db: Session, config: dict, *, report_no: str = "ENTWURF") -> 
         if blk is not None and not blk["findings"]:
             src["findings"] = []
             continue
-        fs = evaluate(src["type"], src["name"], src["stats"], src["outages"], th, src["params"])
+        fs = evaluate(src["type"], src["name"], src["stats"], src["outages"], src["th"], src["params"])
         for f in fs:
             f["source"] = k
         src["findings"] = fs

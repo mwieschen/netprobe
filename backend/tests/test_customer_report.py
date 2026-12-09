@@ -412,3 +412,41 @@ def test_min_threshold_always_drawn():
         threshold_min=True,
     )
     assert "stroke-dasharray" in svg and "nicht erreicht" not in svg
+
+
+def test_auto_profile_detects_private_targets():
+    assert rs.auto_profile("192.168.1.20") == "lan"
+    assert rs.auto_profile("Standort Zentrale · Ziel 10.0.0.5") == "lan"
+    assert rs.auto_profile("172.20.1.1:5060") == "lan"
+    assert rs.auto_profile("pbx.example.com (SIP 5060/UDP)") == "wan"
+    assert rs.auto_profile("1.1.1.1") == "wan"
+    assert rs.auto_profile("203.0.113.1") == "wan"
+    assert rs.auto_profile("fe80::1") == "lan"
+
+
+def test_lan_profile_flags_latency_that_wan_accepts():
+    base = dict(TH)
+    stats = {"count": 100, "ok": 100, "rtt.avg": 20.0, "loss_pct": 0.0, "jitter.avg": 1.0}
+    _, th_wan = rs.profile_thresholds(base, "ping", {"profile": "wan"}, "192.168.1.20")
+    _, th_lan = rs.profile_thresholds(base, "ping", {}, "192.168.1.20")
+    assert not [
+        f for f in rs.evaluate("ping", "T", stats, [], th_wan, {}) if f["severity"] in ("warning", "critical")
+    ]
+    sev = {f["severity"] for f in rs.evaluate("ping", "T", stats, [], th_lan, {})}
+    assert "warning" in sev
+    stats["rtt.avg"] = 40.0
+    assert "critical" in {f["severity"] for f in rs.evaluate("ping", "T", stats, [], th_lan, {})}
+
+
+def test_custom_profile_and_param_validation(admin):
+    prof, th = rs.profile_thresholds(dict(TH), "wan", {"profile": "custom", "custom_latency_warn_ms": 3}, "x")
+    assert prof == "custom" and th["latency_warn_ms"] == 3.0
+    r = admin.post(
+        "/api/reports/custom/preview",
+        json={
+            "start": "2026-01-01T00:00:00Z",
+            "end": "2026-01-02T00:00:00Z",
+            "blocks": [{"type": "ping", "id": "1", "params": {"profile": "evil"}}],
+        },
+    )
+    assert r.status_code == 400 and "Bewertungsprofil" in r.json()["detail"]

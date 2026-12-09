@@ -27,7 +27,7 @@ from app.schemas.schemas import (
 from app.services import audit, customer_report, report_service
 from app.services.customer_report import CustomReportError
 from app.services.report_service import ReportError, report_paths
-from app.services.report_spec import catalog
+from app.services.report_spec import catalog, profiles_catalog
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -98,7 +98,11 @@ def custom_catalog(
     until = until or utcnow()
     if since is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Bitte einen Zeitraum angeben.")
-    return {"types": catalog(), "sources": customer_report.list_sources(db, since, until)}
+    return {
+        "types": catalog(),
+        "profiles": profiles_catalog(),
+        "sources": customer_report.list_sources(db, since, until),
+    }
 
 
 @router.get("/custom/profile", response_model=ReportProfile)

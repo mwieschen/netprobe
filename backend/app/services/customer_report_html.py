@@ -11,6 +11,7 @@ import html
 
 from app.services.report_charts import line_chart, safe_color
 from app.services.report_spec import (
+    PROFILE_PARAM_KEYS,
     SEVERITY_LABEL,
     SEVERITY_ORDER,
     TYPES,
@@ -18,6 +19,7 @@ from app.services.report_spec import (
     fmt,
     fmt_duration,
     local,
+    profile_text,
     threshold_for,
 )
 
@@ -182,10 +184,11 @@ def _chart(
     band: bool = False,
     area: bool = False,
     height: int = 230,
+    src_th: dict | None = None,
 ) -> str:
     th, label = (None, "")
     if type_key and metric:
-        th, label = threshold_for(type_key, metric, snapshot["thresholds"], params or {})
+        th, label = threshold_for(type_key, metric, src_th or snapshot["thresholds"], params or {})
     p = snapshot["period"]
     return line_chart(
         series,
@@ -277,9 +280,13 @@ def _overlay(snapshot: dict, idx: int, ov: dict) -> str:
     th, th_label = (None, "")
     types = {srcs[s["key"]]["type"] for s in ov["series"]}
     metrics = {s["metric"] for s in ov["series"]}
-    if len(types) == 1 and len(metrics) == 1:
+    profs = {srcs[s["key"]].get("profile", "") for s in ov["series"]}
+    if len(types) == 1 and len(metrics) == 1 and len(profs) == 1:
         th, th_label = threshold_for(
-            next(iter(types)), next(iter(metrics)), snapshot["thresholds"], first.get("params") or {}
+            next(iter(types)),
+            next(iter(metrics)),
+            first.get("th") or snapshot["thresholds"],
+            first.get("params") or {},
         )
     p = snapshot["period"]
     parts.append(
@@ -330,6 +337,7 @@ def _overlay(snapshot: dict, idx: int, ov: dict) -> str:
                 band=bool(m and m.band),
                 area=True,
                 height=200,
+                src_th=src.get("th"),
             )
             parts.append(f"<figure>{cap}{chart}</figure>")
     parts.append("</div>")
@@ -449,7 +457,11 @@ def _block(snapshot: dict, idx: int, b: dict) -> str:
         f'<h2><span class="sw" style="background:{safe_color(src["color"])}"></span>{_e(_src_title(src))}</h2>'
         f'<div class="sub" style="margin:-3px 0 6px">{_e(src["detail"])}{" · " + span if span else ""}</div></div>'
     ]
-    params = src.get("params") or {}
+    params = {k: v for k, v in (src.get("params") or {}).items() if k not in PROFILE_PARAM_KEYS}
+    if src.get("profile") and src.get("th"):
+        parts.append(
+            f'<div class="sub" style="margin-bottom:4px">Bewertungsprofil {_e(profile_text(src["profile"], src["th"]))}</div>'
+        )
     if params:
         pdefs = {p.key: p for p in spec.params}
         parts.append(
@@ -478,6 +490,7 @@ def _block(snapshot: dict, idx: int, b: dict) -> str:
             band=m.band,
             area=True,
             height=220,
+            src_th=src.get("th"),
         )
         parts.append(
             f'<figure><div class="cap">{_e(m.label)} <span class="sub">({_e(m.unit)})</span></div>'
@@ -526,6 +539,14 @@ def _method(snapshot: dict) -> str:
         f"Pfad-MTU &lt; {de(int(th['mtu_info_below']))} Byte, Retransmission-Rate ab "
         f"{fmt('pct', th['retrans_warn_pct'])} (Alarm ab {fmt('pct', th['retrans_alert_pct'])})."
     )
+    used: dict[str, str] = {}
+    for src in snapshot["sources"].values():
+        if src.get("profile") and src.get("th"):
+            used.setdefault(profile_text(src["profile"], src["th"]), "")
+    if used:
+        limits += " Für Latenz, Jitter und Verlust gilt je Test das angegebene Bewertungsprofil: " + "; ".join(
+            _e(t) for t in used
+        ) + "."
     data_rows = "".join(
         f'<tr><td><span class="sw" style="background:{safe_color(s["color"])}"></span>{_e(_src_title(s))}</td>'
         f"<td>{local(s['stats'].get('first'))}</td><td>{local(s['stats'].get('last'))}</td>"

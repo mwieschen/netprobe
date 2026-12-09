@@ -11,6 +11,7 @@ import {
   Report,
   ReportCatalog,
   ReportProfile,
+  ReportProfileSpec,
   ReportSourceItem,
   ReportTypeSpec,
   ReportVerify,
@@ -464,6 +465,8 @@ function Builder({ initial, profile, onProfile, onCancel, onCreated }: {
                   block={b}
                   spec={specs[b.type]}
                   name={nameOf(b.type, b.id)}
+                  detail={items[keyOf(b.type, b.id)]?.detail ?? ""}
+                  profiles={catalog?.profiles ?? []}
                   color={colors[keyOf(b.type, b.id)]}
                   first={i === 0}
                   last={i === cfg.blocks.length - 1}
@@ -555,10 +558,40 @@ function Builder({ initial, profile, onProfile, onCancel, onCreated }: {
   );
 }
 
-function BlockEditor({ block, spec, name, color, first, last, onChange, onMove, onRemove }: {
+// Wie report_spec.auto_profile(): Ziel im eigenen Netz → LAN, sonst Internet/WAN.
+function autoProfile(detail: string): string {
+  for (const raw of detail.replace(/,/g, " ").split(/\s+/)) {
+    let t = raw.replace(/^[[(]+|[\])]+$/g, "");
+    if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(t)) t = t.split(":")[0];
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(t)) {
+      return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(t) ? "lan" : "wan";
+    }
+    if (/^[0-9a-f:]+$/i.test(t) && t.includes(":")) return /^(fe80:|f[cd][0-9a-f]{2}:)/i.test(t) ? "lan" : "wan";
+  }
+  return "wan";
+}
+
+const PROFILE_FIELDS: { key: string; label: string }[] = [
+  { key: "latency_warn_ms", label: "Latenz ø auffällig ab (ms)" },
+  { key: "latency_crit_ms", label: "Latenz ø kritisch ab (ms)" },
+  { key: "jitter_warn_ms", label: "Jitter ø auffällig ab (ms)" },
+  { key: "loss_warn_pct", label: "Verlust auffällig ab (%)" },
+  { key: "loss_crit_pct", label: "Verlust kritisch ab (%)" },
+];
+
+function profileSummary(p: ReportProfileSpec | undefined): string {
+  if (!p) return "";
+  if (p.latency_warn_ms === undefined) return p.key === "wan" ? "zentrale Schwellen aus der Konfiguration" : "";
+  const n = (v: number | undefined) => (v ?? 0).toLocaleString("de-DE");
+  return `Latenz ø > ${n(p.latency_warn_ms)} ms (kritisch > ${n(p.latency_crit_ms)} ms), Jitter > ${n(p.jitter_warn_ms)} ms, Verlust > ${n(p.loss_warn_pct)} % (kritisch ab ${n(p.loss_crit_pct)} %)`;
+}
+
+function BlockEditor({ block, spec, name, detail, profiles, color, first, last, onChange, onMove, onRemove }: {
   block: CustomReportBlock;
   spec: ReportTypeSpec | undefined;
   name: string;
+  detail: string;
+  profiles: ReportProfileSpec[];
   color: string | undefined;
   first: boolean;
   last: boolean;
@@ -614,6 +647,43 @@ function BlockEditor({ block, spec, name, color, first, last, onChange, onMove, 
             )}
             <label className="chk"><input type="checkbox" checked={block.findings} onChange={(e) => onChange({ findings: e.target.checked })} /> in die Bewertung einbeziehen</label>
           </div>
+          {spec.profiles && profiles.length > 0 && (() => {
+            const chosen = typeof block.params.profile === "string" ? block.params.profile : "";
+            const auto = autoProfile(detail);
+            const eff = chosen || auto;
+            const setParam = (k: string, v: number | string | null) => onChange({ params: { ...block.params, [k]: v } });
+            return (
+              <div style={{ marginTop: 8 }}>
+                <div className="field" style={{ marginBottom: 4 }}>
+                  <label>Bewertungsprofil (Latenz, Jitter, Verlust)</label>
+                  <select value={chosen} onChange={(e) => setParam("profile", e.target.value || null)}>
+                    <option value="">Automatisch – {profiles.find((p) => p.key === auto)?.label ?? auto}</option>
+                    {profiles.map((p) => (
+                      <option key={p.key} value={p.key}>{p.label}</option>
+                    ))}
+                  </select>
+                </div>
+                {eff !== "custom" && <div className="muted" style={{ fontSize: 12 }}>{profileSummary(profiles.find((p) => p.key === eff))}</div>}
+                {eff === "custom" && (
+                  <div className="rb-2">
+                    {PROFILE_FIELDS.map((f) => (
+                      <div key={f.key} className="field">
+                        <label>{f.label}</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={block.params[`custom_${f.key}`] ?? ""}
+                          onChange={(e) => setParam(`custom_${f.key}`, e.target.value === "" ? null : Number(e.target.value))}
+                          placeholder="zentraler Wert"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
           {spec.params.length > 0 && (
             <div className="rb-2" style={{ marginTop: 8 }}>
               {spec.params.map((p) => (
