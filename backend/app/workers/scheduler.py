@@ -30,6 +30,7 @@ from app.services import (
     capture_service,
     kvstore,
     retransmission_service,
+    runtime_settings,
     speedtest_service,
     traceroute_service,
     voip_service,
@@ -299,9 +300,34 @@ class SchedulerService:
             )
         self._apply_enabled_state()
 
+    def reload_settings(self) -> None:
+        """Übernimmt geänderte Laufzeit-Einstellungen. Nur betroffene Jobs werden neu geplant,
+        sonst finge deren Intervall bei jeder Änderung von vorn an."""
+
+        def state() -> tuple[tuple, tuple]:
+            return (
+                (settings.speedtest_enabled, settings.speedtest_interval_min),
+                (settings.retrans_enabled, settings.retrans_scheduled_interval_min),
+            )
+
+        before = state()
+        with session_scope() as db:
+            runtime_settings.refresh(db)
+        # Nicht gestartet (CLI): dort gibt es keine Jobs.
+        if not self.scheduler.running:
+            return
+        after = state()
+        if before[0] != after[0]:
+            self.reschedule_speedtest()
+        if before[1] != after[1]:
+            self.reschedule_retransmission()
+        if self.enabled != settings.scheduler_enabled:
+            self.set_enabled(settings.scheduler_enabled)
+
     def start(self) -> None:
         with session_scope() as db:
-            self.enabled = kvstore.get_value(db, "scheduler_enabled", settings.scheduler_enabled)
+            runtime_settings.refresh(db)
+        self.enabled = settings.scheduler_enabled
         self.reschedule_speedtest()
         self.sync_wan_jobs()
         self.sync_voip_jobs()

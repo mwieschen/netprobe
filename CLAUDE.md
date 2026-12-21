@@ -327,7 +327,12 @@ sets `sampled` / `packet_count` (true count via `capinfos`).
   sides (a throughput job has no host: always the probe's own master). `fault_service.collect` starts all devices at a
   common time (relative delay, no clock sync), then runs iperf3 per probe sequentially
   (`iperf3_server.temporary()`). `fault_probes.py` (pure, imported lazily by `diagnose`) compares the vantage points:
-  a healthy probe on the same gateway exonerates router/line. CLI `probe-join`, `install.sh --probe=CODE`.
+  a healthy probe on the same gateway exonerates router/line. Settings are distributed master → probe:
+  `runtime_settings.py` is the single source for the effective value (master overlay KV `managed_settings` → own KV →
+  env; read via `values()`, never `kvstore` directly; `scheduler_service.reload_settings()` after a change). `/poll`
+  carries `settings_rev`, the master answers with `settings` if it differs (`probe_hub.settings_for`; no scheduled
+  speedtests on `lan` probes). To distribute a new setting add it to `ManagedSettings` — never secrets, paths,
+  interfaces or retention. A managed probe rejects local changes (409 `ensure_unmanaged`). CLI `probe-join`, `install.sh --probe=CODE`.
 - Wachtl clients — netprobe is the central server for **unmodified** Wachtl Windows probes
   ([fkroczak/Wachtl](https://github.com/fkroczak/Wachtl); we do not change that code).
   `app/api/wachtl_probe.py` re-implements Wachtl's probe API v1 (`/api/probe/v1`: enroll, config with

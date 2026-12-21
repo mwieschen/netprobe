@@ -63,6 +63,24 @@ def test_scheduler_enable_disable_pauses_and_resumes_jobs(admin):
         admin.post("/api/scheduler/enable")
 
 
+async def test_saved_settings_survive_restart(admin):
+    """Nach einem Neustart plant der Scheduler mit den gespeicherten Werten, nicht mit denen der Env-Datei."""
+    from app.core.config import settings
+    from app.workers.scheduler import SchedulerService
+
+    before = admin.get("/api/settings").json()["speedtest_enabled"]
+    fresh = SchedulerService()
+    try:
+        admin.patch("/api/settings", json={"speedtest_enabled": False})
+        settings.speedtest_enabled = True  # Zustand eines frischen Prozesses
+        fresh.start()
+        assert settings.speedtest_enabled is False
+        assert fresh.scheduler.get_job("speedtest") is None
+    finally:
+        fresh.shutdown()
+        admin.patch("/api/settings", json={"speedtest_enabled": before})
+
+
 def test_settings_retransmission_fields_live_reload_scheduler(admin):
     resp = admin.get("/api/settings")
     assert resp.status_code == 200

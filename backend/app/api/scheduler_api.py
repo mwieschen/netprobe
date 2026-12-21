@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import client_ip, get_current_user, require_admin
-from app.core.config import settings
+from app.api.settings_api import ensure_unmanaged
 from app.db.session import get_db
 from app.models.health_check import HealthCheckResult, HealthProbe
 from app.models.retransmission import RetransmissionTest
@@ -26,7 +26,7 @@ from app.models.user import User
 from app.models.voip import VoipServer, VoipTest
 from app.models.wan import WanResult, WanTarget
 from app.schemas.schemas import SchedulerStatusOut
-from app.services import audit, capture_service, kvstore
+from app.services import audit, capture_service, kvstore, runtime_settings
 from app.workers.scheduler import (
     HEALTH_JOB_PREFIX,
     RETRANS_JOB_ID,
@@ -54,8 +54,8 @@ def _build_jobs(db: Session) -> list[dict]:
     jobs: list[dict] = []
 
     # --- Speedtest (global, ein Job) ---
-    sp_enabled = kvstore.get_value(db, "speedtest_enabled", settings.speedtest_enabled)
-    sp_interval_min = kvstore.get_value(db, "speedtest_interval_min", settings.speedtest_interval_min)
+    values = runtime_settings.values(db)
+    sp_enabled, sp_interval_min = values["speedtest_enabled"], values["speedtest_interval_min"]
     next_run, paused = _job_next_run_and_paused("speedtest")
     last_sp = db.execute(
         select(SpeedtestResult).order_by(SpeedtestResult.ts.desc()).limit(1)
@@ -70,10 +70,7 @@ def _build_jobs(db: Session) -> list[dict]:
     })
 
     # --- TCP-Retransmission-Monitoring (global, ein Job) ---
-    rt_enabled = kvstore.get_value(db, "retrans_enabled", settings.retrans_enabled)
-    rt_interval_min = kvstore.get_value(
-        db, "retrans_scheduled_interval_min", settings.retrans_scheduled_interval_min
-    )
+    rt_enabled, rt_interval_min = values["retrans_enabled"], values["retrans_scheduled_interval_min"]
     next_run, paused = _job_next_run_and_paused(RETRANS_JOB_ID)
     last_rt = db.execute(
         select(RetransmissionTest).order_by(RetransmissionTest.ts.desc()).limit(1)
@@ -140,28 +137,36 @@ def _build_jobs(db: Session) -> list[dict]:
     return jobs
 
 
+def _status(db: Session) -> SchedulerStatusOut:
+    return SchedulerStatusOut(
+        enabled=scheduler_service.enabled, jobs=_build_jobs(db), managed_by=runtime_settings.managed_by(db)
+    )
+
+
 @router.get("/status", response_model=SchedulerStatusOut)
 def get_status(db: Session = Depends(get_db), _: User = Depends(get_current_user)) -> SchedulerStatusOut:
-    return SchedulerStatusOut(enabled=scheduler_service.enabled, jobs=_build_jobs(db))
+    return _status(db)
 
 
 @router.post("/enable", response_model=SchedulerStatusOut)
 def enable_scheduler(
     request: Request, db: Session = Depends(get_db), user: User = Depends(require_admin)
 ) -> SchedulerStatusOut:
+    ensure_unmanaged(db)
     kvstore.set_value(db, "scheduler_enabled", True)
     audit.record(db, "scheduler_enable", user_id=user.id, username=user.username, ip=client_ip(request))
     db.commit()
-    scheduler_service.set_enabled(True)
-    return SchedulerStatusOut(enabled=scheduler_service.enabled, jobs=_build_jobs(db))
+    scheduler_service.reload_settings()
+    return _status(db)
 
 
 @router.post("/disable", response_model=SchedulerStatusOut)
 def disable_scheduler(
     request: Request, db: Session = Depends(get_db), user: User = Depends(require_admin)
 ) -> SchedulerStatusOut:
+    ensure_unmanaged(db)
     kvstore.set_value(db, "scheduler_enabled", False)
     audit.record(db, "scheduler_disable", user_id=user.id, username=user.username, ip=client_ip(request))
     db.commit()
-    scheduler_service.set_enabled(False)
-    return SchedulerStatusOut(enabled=scheduler_service.enabled, jobs=_build_jobs(db))
+    scheduler_service.reload_settings()
+    return _status(db)

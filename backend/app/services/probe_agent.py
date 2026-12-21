@@ -25,16 +25,18 @@ from app.services import (
     iperf_service,
     kvstore,
     probe_link,
+    runtime_settings,
     speedtest_service,
 )
 from app.services.parsers import parse_iperf3_json
 from app.services.probe_link import LinkError
 from app.services.proc import run_sync
+from app.services.runtime_settings import KV_LINK
 from app.services.wachtl_notify import decrypt_secret, encrypt_secret
+from app.workers.scheduler import scheduler_service
 
 log = get_logger("netprobe.probe")
 
-KV_LINK = "probe_link"
 POLL_S = 3.0
 _IDLE_S = 5.0
 _MAX_BACKOFF_S = 30.0
@@ -76,15 +78,16 @@ def join(db: Session, code: str) -> dict:
         "name": name[:100],
         "since": utcnow().isoformat(),
     }
-    kvstore.set_value(db, KV_LINK, link)
-    db.commit()
+    runtime_settings.set_link(db, link)
+    scheduler_service.reload_settings()
     agent.wake()
     return status(db)
 
 
 def leave(db: Session) -> None:
-    kvstore.set_value(db, KV_LINK, None)
-    db.commit()
+    """Verbindung trennen; danach gelten wieder die eigenen Einstellungen dieses Geräts."""
+    runtime_settings.set_link(db, None)
+    scheduler_service.reload_settings()
     agent.wake()
 
 
@@ -101,6 +104,7 @@ def status(db: Session) -> dict:
         "connected": agent.connected,
         "busy": agent.busy,
         "error": agent.error,
+        "managed": runtime_settings.managed_by(db) is not None,
     }
 
 
@@ -225,6 +229,7 @@ class Agent:
     def _link(self) -> dict | None:
         with session_scope() as db:
             link = kvstore.get_value(db, KV_LINK, None)
+            rev = runtime_settings.applied_revision(db)
         if not link:
             self.error = None
             return None
@@ -232,7 +237,7 @@ class Agent:
         if token is None:
             self.error = "Zugang nicht lesbar (Geheimschlüssel geändert) – bitte neu koppeln."
             return None
-        return {**link, "token": token}
+        return {**link, "token": token, "settings_rev": rev}
 
     def _loop(self) -> None:
         stop, wake = self._stop, self._wake
@@ -255,7 +260,7 @@ class Agent:
             return _IDLE_S
         with self._lock:
             active = sorted(self._active)
-        body = {"active": active, **_identity()}
+        body = {"active": active, "settings_rev": link["settings_rev"], **_identity()}
         try:
             answer = probe_link.request(link["address"], link["pin"], "/poll", body, link["token"])
         except LinkError as exc:
@@ -266,7 +271,9 @@ class Agent:
             return min(max(pause, POLL_S) * 1.5, _MAX_BACKOFF_S)
         if not self.connected:
             log.info("Mit dem Master %s verbunden", link["address"])
-        self.connected, self.error = True, None
+        self.connected = True
+        wanted = answer.get("settings")
+        self.error = self._apply_settings(link, wanted) if isinstance(wanted, dict) else None
         job = answer.get("job")
         if isinstance(job, dict) and job.get("kind") in probe_link.JOBS:
             job_id = str(job.get("id"))
@@ -279,6 +286,23 @@ class Agent:
                     target=self._work, args=(link, job_id, job), name="probe-job", daemon=True
                 ).start()
         return POLL_S
+
+    def _apply_settings(self, link: dict, wanted: dict) -> str | None:
+        """Einstellungen des Masters übernehmen → Fehlertext oder ``None``."""
+        try:
+            with session_scope() as db:
+                stored = runtime_settings.store_managed(
+                    db, link, str(wanted.get("rev"))[:64], wanted.get("values") or {}
+                )
+        except ValidationError as exc:
+            error = f"Einstellungen des Masters nicht übernommen: {probe_link.validation_text(exc)}"
+            if error != self.error:
+                log.warning(error)
+            return error
+        if stored:
+            scheduler_service.reload_settings()
+            log.info("Einstellungen des Masters übernommen")
+        return None
 
     def _work(self, link: dict, job_id: str, job: dict) -> None:
         try:

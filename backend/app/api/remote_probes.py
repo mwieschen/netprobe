@@ -34,7 +34,7 @@ agent_router = APIRouter(prefix=probe_link.API, tags=["remote-probes"])
 _limiter = RateLimiter(20, 300)
 
 
-def _out(p: RemoteProbe) -> RemoteProbeOut:
+def _out(db: Session, p: RemoteProbe) -> RemoteProbeOut:
     return RemoteProbeOut(
         id=p.id,
         name=p.name,
@@ -47,6 +47,7 @@ def _out(p: RemoteProbe) -> RemoteProbeOut:
         hostname=p.hostname,
         version=p.version,
         code_expires=p.enroll_expires,
+        settings_state=probe_hub.settings_state(db, p),
     )
 
 
@@ -119,7 +120,7 @@ def link_leave(db: Session = Depends(get_db), user: User = Depends(require_admin
 
 @router.get("", response_model=list[RemoteProbeOut])
 def list_probes(db: Session = Depends(get_db), _: User = Depends(get_current_user)) -> list[RemoteProbeOut]:
-    return [_out(p) for p in db.execute(select(RemoteProbe).order_by(RemoteProbe.name)).scalars()]
+    return [_out(db, p) for p in db.execute(select(RemoteProbe).order_by(RemoteProbe.name)).scalars()]
 
 
 @router.post("", response_model=RemoteProbeCodeOut, status_code=status.HTTP_201_CREATED)
@@ -139,7 +140,7 @@ def create_probe(
         db, "probe_create", user_id=user.id, username=user.username, detail=p.name, ip=client_ip(request)
     )
     db.commit()
-    return RemoteProbeCodeOut(probe=_out(p), code=code)
+    return RemoteProbeCodeOut(probe=_out(db, p), code=code)
 
 
 @router.put("/{probe_id}", response_model=RemoteProbeOut)
@@ -151,7 +152,7 @@ def update_probe(
     _flush(db)
     audit.record(db, "probe_update", user_id=user.id, username=user.username, detail=p.name)
     db.commit()
-    return _out(p)
+    return _out(db, p)
 
 
 @router.post("/{probe_id}/code", response_model=RemoteProbeCodeOut)
@@ -166,7 +167,7 @@ def renew_code(
     code = _code(p, payload.address)
     audit.record(db, "probe_code", user_id=user.id, username=user.username, detail=p.name)
     db.commit()
-    return RemoteProbeCodeOut(probe=_out(p), code=code)
+    return RemoteProbeCodeOut(probe=_out(db, p), code=code)
 
 
 @router.delete("/{probe_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -193,6 +194,8 @@ class _Enroll(_Identity):
 
 
 class _Poll(_Identity):
+    # Übernommener Stand der Einstellungen; fehlt bei Probes vor 1.7.0
+    settings_rev: str | None = Field(default=None, max_length=64)
     active: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=10)
 
 
@@ -240,7 +243,13 @@ def poll(
 ) -> dict:
     _seen(p, payload, client_ip(request))
     db.commit()
-    return {"job": probe_hub.hub.next_for(p.id, payload.active)}
+    probe_hub.hub.settings_rev[p.id] = payload.settings_rev
+    answer: dict = {"job": probe_hub.hub.next_for(p.id, payload.active)}
+    if payload.settings_rev is not None:
+        wanted = probe_hub.settings_for(db, p)
+        if wanted["rev"] != payload.settings_rev:
+            answer["settings"] = wanted
+    return answer
 
 
 @agent_router.post("/jobs/{job_id}", include_in_schema=False)

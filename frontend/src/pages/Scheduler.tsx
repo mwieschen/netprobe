@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError, SchedulerJob, SchedulerStatus } from "../api";
 import { useAuth } from "../auth";
-import { Badge, ErrorBox } from "../components/common";
+import { Badge, ErrorBox, ManagedNote } from "../components/common";
 import { fmtDateTime } from "../util";
 
 const TYPE_LABEL: Record<SchedulerJob["type"], string> = {
@@ -60,7 +60,7 @@ export default function SchedulerPage() {
     <div>
       <div className="topbar">
         <h1>Scheduler</h1>
-        {isAdmin && status && (
+        {isAdmin && status && !status.managed_by && (
           <button className={status.enabled ? "danger" : "primary"} disabled={busy} onClick={toggleGlobal}>
             {busy ? "…" : status.enabled ? "Automatisierung pausieren" : "Automatisierung aktivieren"}
           </button>
@@ -73,6 +73,7 @@ export default function SchedulerPage() {
         Läufe global, sofort und ohne Neustart — manuelle Tests bleiben davon unberührt.
       </p>
       <ErrorBox error={error} />
+      <ManagedNote master={status?.managed_by ?? null} />
 
       {status && (
         <div className="grid cols-4" style={{ marginBottom: 16 }}>

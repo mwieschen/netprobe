@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.core.timeutils import utcnow
 from app.models.remote_probe import RemoteProbe
-from app.services import wachtl_service
+from app.services import runtime_settings, wachtl_service
 from app.services.probe_link import JOBS, make_code, split_address, validation_text
 
 ONLINE_S = 20
@@ -94,6 +94,30 @@ def authenticate(db: Session, token: str) -> RemoteProbe | None:
 
 
 # --------------------------------------------------------------------------- #
+# Einstellungen verteilen
+# --------------------------------------------------------------------------- #
+
+
+def settings_for(db: Session, p: RemoteProbe) -> dict:
+    """Stand der Einstellungen für diese Probe → ``{"rev", "values"}``."""
+    values = runtime_settings.values(db)
+    if p.kind == "lan":
+        # Gleicher Internetanschluss: Der Master misst ihn schon. Gleichzeitige Speedtests
+        # mehrerer Geräte würden sich gegenseitig die Bandbreite wegnehmen.
+        values["speedtest_enabled"] = False
+    return {"rev": runtime_settings.revision(values), "values": values}
+
+
+def settings_state(db: Session, p: RemoteProbe) -> str | None:
+    if not is_online(p) or p.id not in hub.settings_rev:
+        return None
+    rev = hub.settings_rev[p.id]
+    if rev is None:
+        return "unsupported"
+    return "current" if rev == settings_for(db, p)["rev"] else "pending"
+
+
+# --------------------------------------------------------------------------- #
 # Aufträge
 # --------------------------------------------------------------------------- #
 
@@ -114,6 +138,8 @@ class Hub:
     def __init__(self) -> None:
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
+        # Zuletzt gemeldeter Stand der Einstellungen je Probe (None: Probe kennt die Verteilung nicht)
+        self.settings_rev: dict[int, str | None] = {}
 
     def submit(self, probe_id: int, kind: str, params: dict, start_at: float = 0.0) -> Job:
         job = Job(secrets.token_hex(12), probe_id, kind, JOBS[kind][0](**params).model_dump(), start_at)

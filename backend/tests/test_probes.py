@@ -274,6 +274,81 @@ def test_join_poll_and_remove(admin, master):
     assert not agent.connected and "neu koppeln" in (agent.error or "")
 
 
+def test_settings_follow_the_master(admin, master, monkeypatch):
+    """Vorgabe übernehmen, lokale Änderungen sperren, nach dem Trennen gelten die eigenen Werte."""
+    from app.core.config import settings
+    from app.workers.scheduler import scheduler_service
+
+    own = {"speedtest_enabled": True, "speedtest_interval_min": 45, "speedtest_server_id": 7}
+    assert admin.patch("/api/settings", json=own).status_code == 200
+    made = create(admin, master, kind="remote")
+    admin.post("/api/remote-probes/link", json={"code": made["code"]})
+
+    # Master und Probe sind hier dieselbe App: der Master gibt abweichende Werte vor.
+    wanted = {
+        "scheduler_enabled": False,
+        "speedtest_enabled": True,
+        "speedtest_interval_min": 20,
+        "speedtest_server_id": None,
+        "report_jitter_warn_ms": 12.5,
+        "aus_der_zukunft": 1,
+    }
+    rev = probe_hub.runtime_settings.revision(wanted)
+    monkeypatch.setattr(probe_hub, "settings_for", lambda db, p: {"rev": rev, "values": wanted})
+    jitter = settings.report_jitter_warn_ms
+    agent = probe_agent.agent
+    agent.step()
+    assert agent.error is None
+    now = admin.get("/api/settings").json()
+    assert now["managed_by"] == master and now["speedtest_interval_min"] == 20
+    assert now["speedtest_server_id"] is None and settings.report_jitter_warn_ms == 12.5
+    assert scheduler_service.scheduler.get_job("speedtest").trigger.interval == dt.timedelta(minutes=20)
+    assert scheduler_service.enabled is False
+
+    agent.step()
+    assert admin.get("/api/remote-probes").json()[0]["settings_state"] == "current"
+    r = admin.patch("/api/settings", json={"speedtest_interval_min": 5})
+    assert r.status_code == 409 and master in r.json()["detail"]
+    assert admin.post("/api/scheduler/enable").status_code == 409
+
+    # unbrauchbare Vorgabe: bisheriger Stand bleibt, Grund ist sichtbar
+    bad = {"rev": "x", "values": {"speedtest_interval_min": -1}}
+    monkeypatch.setattr(probe_hub, "settings_for", lambda db, p: bad)
+    agent.step()
+    assert "speedtest_interval_min" in (agent.error or "") and settings.speedtest_interval_min == 20
+    assert admin.get("/api/remote-probes").json()[0]["settings_state"] == "pending"
+
+    admin.delete("/api/remote-probes/link")
+    now = admin.get("/api/settings").json()
+    assert now["managed_by"] is None and now["speedtest_interval_min"] == 45
+    assert now["speedtest_server_id"] == 7
+    assert settings.report_jitter_warn_ms == jitter and scheduler_service.enabled is True
+
+
+def test_settings_for_each_probe(admin, master):
+    from app.db.session import session_scope
+    from app.models.remote_probe import RemoteProbe
+
+    admin.patch("/api/settings", json={"speedtest_enabled": True, "speedtest_interval_min": 30})
+    with session_scope() as db:
+        lan = probe_hub.settings_for(db, RemoteProbe(name="a", kind="lan"))["values"]
+        site_ = probe_hub.settings_for(db, RemoteProbe(name="b", kind="remote"))
+    # gleicher Anschluss wie der Master: kein eigener geplanter Speedtest
+    assert lan["speedtest_enabled"] is False and site_["values"]["speedtest_enabled"] is True
+    admin.patch("/api/settings", json={"speedtest_interval_min": 31})
+    with session_scope() as db:
+        assert probe_hub.settings_for(db, RemoteProbe(name="b", kind="remote"))["rev"] != site_["rev"]
+
+
+def test_old_probe_gets_no_settings(admin, master, client):
+    made = create(admin, master)
+    token = probe_link.parse_code(made["code"])["token"]
+    token = client.post("/api/remote/v1/enroll", json={"token": token}).json()["token"]
+    r = client.post("/api/remote/v1/poll", json={}, headers={"Authorization": f"Bearer {token}"})
+    assert "settings" not in r.json()
+    assert admin.get("/api/remote-probes").json()[0]["settings_state"] == "unsupported"
+
+
 def test_wrong_key_gets_no_token(admin, master, tmp_path, monkeypatch):
     """Eine Gegenstelle mit anderem Schlüssel wird abgelehnt, bevor etwas gesendet wird."""
     code = probe_link.parse_code(create(admin, master)["code"])

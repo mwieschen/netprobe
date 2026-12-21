@@ -28,6 +28,25 @@ Der Code gilt einmal und 48 Stunden. Nach einer Neuinstallation der Probe: *Neue
 
 `install.sh` öffnet bei aktiver UFW nur 80 und 443. Für den Durchsatz am Master: `sudo ufw allow 5201/tcp`.
 
+## Einstellungen kommen vom Master
+
+Gearbeitet wird nur am Master. Jede verbundene Probe übernimmt dessen Einstellungen beim nächsten Abruf, also nach
+wenigen Sekunden; war sie offline, sobald sie wieder verbunden ist. *Probes › Einstellungen* zeigt den Stand je Probe.
+
+| Verteilt | Bleibt je Gerät |
+| --- | --- |
+| Speedtest-Intervall und -Server, Retransmission-Monitoring, Automatisierung an/aus | Ziele der Dauerüberwachung (WAN, VoIP, Traceroute, Health, Dauerping) |
+| Mitschnitt-Grenzen, Schwellwerte (`NETPROBE_REPORT_*`, `ANALYSIS_*`, `RETRANS_*`, Latenz) | Interfaces, Pfade, Zeitzone, Aufbewahrungsfristen |
+| | Benutzer, Kennwörter, E-Mail-Versand, Wachtl-Clients, Briefkopf |
+
+- Auf der Probe sind *Einstellungen* und *Scheduler*-Schalter gesperrt. Nach *Verbindung trennen* gelten wieder ihre
+  eigenen Werte.
+- Geplante **Speedtests** laufen nur auf Probes an anderen Standorten. Im gleichen Netz misst der Master den Anschluss
+  bereits; gleichzeitige Tests würden sich gegenseitig verfälschen.
+- Ergebnisse geplanter Tests bleiben auf der Probe gespeichert.
+- Master und Probe brauchen mindestens Version 1.7.0. Ältere Probes messen weiter mit, zeigen aber *Update der Probe
+  nötig*. Updates werden nicht verteilt.
+
 ## Was gemessen wird
 
 Alle Geräte beginnen gleichzeitig (die Uhren müssen nicht übereinstimmen) und messen: eigenen Anschluss, eigenen
@@ -55,7 +74,6 @@ läuft dort zusätzlich ein Speedtest, damit der VPN-Durchsatz vergleichbar ist.
   fließen nicht ein; die Dauerüberwachung läuft auf dem Master, auch zu den Probes.
 - Schwache Hardware begrenzt den Durchsatz. Bei auffälligen Werten mit einem anderen Gerät gegenprüfen.
 - Steht zwischen Master und Probe NAT, kann der Master die Probe nicht anpingen; dann zählt nur die Gegenrichtung.
-- Geplante Speedtests laufen auf jedem Gerät eigenständig weiter (Seite *Scheduler*). Auf Probes am besten abschalten.
 - Höchstens 16 Probes.
 
 ## Sicherheit
@@ -65,11 +83,13 @@ läuft dort zusätzlich ein Speedtest, damit der VPN-Durchsatz vergleichbar ist.
 - Der Master speichert nur Prüfsummen der Zugänge, die Probe ihren Zugang verschlüsselt.
 - Eine Probe führt nur drei feste Auftragsarten aus (messen, Durchsatz zum eigenen Master, Speedtest). SNMP-Zugänge
   werden nie an Probes gegeben.
+- Verteilt werden nur die festen Felder aus `ManagedSettings`, geprüft auf Wertebereiche; Geheimnisse sind nie dabei.
 - *Entfernen* am Master sperrt die Probe sofort.
 
 ## Technik
 
 `probe_link.py` (Code, Auftrags-/Ergebnisformate, HTTPS mit Pin), `probe_hub.py` (Master: Anmeldung, Aufträge im
-Speicher), `probe_agent.py` (Probe: fragt alle 3 s nach), `fault_probes.py` (Auswertung, rein). API:
+Speicher), `probe_agent.py` (Probe: fragt alle 3 s nach),
+`runtime_settings.py` (geltende Werte: Master → eigene → Env; Abgleich über eine Prüfsumme im Abruf), `fault_probes.py` (Auswertung, rein). API:
 `/api/remote-probes` (Verwaltung), `/api/remote/v1` (Probes, Bearer-Token). Tabelle `remote_probes`
 (Migration `0020_remote_probes`). CLI: `probe-join`.

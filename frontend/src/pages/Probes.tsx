@@ -6,6 +6,12 @@ import { fmtDateTime } from "../util";
 
 type Kind = RemoteProbe["kind"];
 
+const SETTINGS_STATE: Record<NonNullable<RemoteProbe["settings_state"]>, [string, string]> = {
+  current: ["ok", "übernommen"],
+  pending: ["dim", "wird übertragen"],
+  unsupported: ["err", "Update der Probe nötig"],
+};
+
 const KINDS: Record<Kind, string> = { lan: "gleiches Netz", remote: "anderer Standort / VPN" };
 
 function detail(e: unknown, fallback: string): string {
@@ -48,7 +54,7 @@ export default function ProbesPage() {
           <h1>Probes</h1>
           <div className="muted">
             Weitere netprobe-Geräte als Messpunkte: an einem anderen Switch, in einer anderen Etage oder am VPN-Standort.
-            Sie messen bei der Fehlersuche gleichzeitig mit.
+            Sie messen bei der Fehlersuche gleichzeitig mit und übernehmen die Einstellungen dieses Masters automatisch.
           </div>
         </div>
         {isAdmin && <button className="primary" onClick={() => setEdit("new")}>Probe hinzufügen</button>}
@@ -60,7 +66,7 @@ export default function ProbesPage() {
         {probes.length === 0 ? <p className="muted">Noch keine Probe angelegt.</p> : (
           <div className="table-scroll">
             <table>
-              <thead><tr><th>Name</th><th>Lage</th><th>Status</th><th>Gerät</th><th>Zuletzt gesehen</th><th /></tr></thead>
+              <thead><tr><th>Name</th><th>Lage</th><th>Status</th><th>Einstellungen</th><th>Gerät</th><th>Zuletzt gesehen</th><th /></tr></thead>
               <tbody>
                 {probes.map((p) => (
                   <tr key={p.id}>
@@ -70,6 +76,11 @@ export default function ProbesPage() {
                       <span className={`badge ${p.online ? "ok" : p.status === "pending" ? "dim" : "err"}`}>
                         {p.online ? "verbunden" : p.status === "pending" ? "wartet auf Kopplung" : "nicht verbunden"}
                       </span>
+                    </td>
+                    <td>
+                      {p.settings_state
+                        ? <span className={`badge ${SETTINGS_STATE[p.settings_state][0]}`}>{SETTINGS_STATE[p.settings_state][1]}</span>
+                        : "–"}
                     </td>
                     <td>{p.hostname}<div className="muted" style={{ fontSize: 12 }}>{[p.last_ip, p.version].filter(Boolean).join(" · ")}</div></td>
                     <td>{p.last_seen ? fmtDateTime(p.last_seen) : "–"}</td>
@@ -130,6 +141,7 @@ function ThisDevice({ link, isAdmin, onChange }: { link: ProbeLink; isAdmin: boo
               {link.connected ? (link.busy ? "misst gerade" : "verbunden") : "nicht verbunden"}
             </span>
           </p>
+          {link.managed && <p className="muted">Einstellungen und Scheduler gibt der Master vor. Nach dem Trennen gelten wieder die eigenen.</p>}
           {link.error && <p className="muted">{link.error}</p>}
           {isAdmin && (
             <button

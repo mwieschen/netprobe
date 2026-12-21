@@ -879,6 +879,9 @@ class RemoteProbeOut(BaseModel):
     hostname: str
     version: str
     code_expires: datetime | None
+    # Verteilung der Einstellungen: "current" | "pending" | "unsupported" (Probe zu alt);
+    # None = nicht verbunden
+    settings_state: str | None = None
 
 
 class RemoteProbeCodeOut(BaseModel):
@@ -902,6 +905,10 @@ class SettingsOut(BaseModel):
     capture_max_size_mb: int
     ping_raw_retention_days: int
     timezone: str
+    # Adresse des Masters, wenn dieses Gerät als Probe von dort verwaltet wird
+    managed_by: str | None = None
+    # Gekoppelte Probes, an die diese Einstellungen verteilt werden
+    probes: int = 0
 
 
 class SettingsUpdate(BaseModel):
@@ -929,6 +936,7 @@ class SchedulerJobOut(BaseModel):
 
 class SchedulerStatusOut(BaseModel):
     enabled: bool
+    managed_by: str | None = None
     jobs: list[SchedulerJobOut]
 
 

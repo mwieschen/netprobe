@@ -762,6 +762,7 @@ export interface RemoteProbe {
   hostname: string;
   version: string;
   code_expires: string | null;
+  settings_state: "current" | "pending" | "unsupported" | null;
 }
 
 export interface RemoteProbeCode {
@@ -777,6 +778,7 @@ export interface ProbeLink {
   connected?: boolean;
   busy?: boolean;
   error?: string | null;
+  managed?: boolean;
 }
 
 export interface FaultProbe {
@@ -988,6 +990,7 @@ export interface SchedulerJob {
 
 export interface SchedulerStatus {
   enabled: boolean;
+  managed_by: string | null;
   jobs: SchedulerJob[];
 }
 
