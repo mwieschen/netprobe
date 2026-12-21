@@ -529,6 +529,11 @@ _COLLECTORS: dict[str, Callable[..., tuple]] = {
 }
 
 
+def collect_source(db: Session, type_: str, id_: str, since: datetime, until: datetime, *args) -> tuple:
+    """Datensätze einer Quelle: ``(name, detail, records, extra_stats, extra)``."""
+    return _COLLECTORS[type_](db, id_, since, until, *args)
+
+
 # --------------------------------------------------------------------------- #
 # Auswahlliste für die Oberfläche
 # --------------------------------------------------------------------------- #
@@ -879,7 +884,6 @@ def preview_html(db: Session, config: dict) -> tuple[str, dict]:
 
 def generate(db: Session, config: dict) -> Report:
     from app.services.customer_report_html import render
-    from app.services.report_service import pdf_from_html, report_paths
 
     snap = build_snapshot(db, config)
     meta = snap["meta"]
@@ -896,6 +900,13 @@ def generate(db: Session, config: dict) -> Report:
         period_end=config["end"],
         has_pdf=False,
     )
+    return finalize(db, report, snap, render)
+
+
+def finalize(db: Session, report: Report, snap: dict, render: Callable[..., str]) -> Report:
+    """Nummer vergeben, Snapshot samt Prüfsumme speichern, HTML und (wenn möglich) PDF schreiben."""
+    from app.services.report_service import pdf_from_html, report_paths
+
     db.add(report)
     db.flush()
 
@@ -917,7 +928,7 @@ def generate(db: Session, config: dict) -> Report:
     report.error = err
     db.commit()
     db.refresh(report)
-    log.info("Kundenbericht %s (%s) erstellt (pdf=%s)", report.id, report.report_no, report.has_pdf)
+    log.info("Bericht %s (%s) erstellt (pdf=%s)", report.id, report.report_no, report.has_pdf)
     return report
 
 

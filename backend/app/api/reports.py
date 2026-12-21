@@ -31,6 +31,9 @@ from app.services.report_spec import catalog, profiles_catalog
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
+# Berichte mit Nummer, Prüfsumme und Gesamtergebnis (Kundenbericht, Fehlersuche)
+PROOF_KINDS = ("custom", "fault")
+
 
 def _json_or(default, raw: str):
     try:
@@ -39,16 +42,17 @@ def _json_or(default, raw: str):
         return default
 
 
-def _to_out(report: Report) -> ReportOut:
+def report_to_out(report: Report) -> ReportOut:
     data = _json_or({}, report.data_json)
     custom = report.kind == "custom"
+    proof = report.kind in PROOF_KINDS
     return ReportOut(
         kind=report.kind or "capture",
         report_no=report.report_no,
         sha256=report.sha256,
         period_start=report.period_start,
         period_end=report.period_end,
-        verdict=data.get("verdict") if custom else None,
+        verdict=data.get("verdict") if proof else None,
         config=_json_or(None, report.config_json) if custom and report.config_json else None,
         id=report.id,
         ts=report.ts,
@@ -76,7 +80,7 @@ def list_reports(
     rows = db.execute(
         select(Report).order_by(Report.ts.desc()).limit(min(limit, 500))
     ).scalars().all()
-    return [_to_out(r) for r in rows]
+    return [report_to_out(r) for r in rows]
 
 
 # --------------------------------------------------------------------------- #
@@ -163,7 +167,7 @@ async def create_custom(
     report = db.get(Report, report_id)
     if report is None:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Report nicht gefunden")
-    return _to_out(report)
+    return report_to_out(report)
 
 
 @router.get("/{report_id}/verify", response_model=ReportVerify)
@@ -174,7 +178,7 @@ def verify_report(
     report = db.get(Report, report_id)
     if report is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Report nicht gefunden")
-    if report.kind != "custom" or not report.sha256:
+    if report.kind not in PROOF_KINDS or not report.sha256:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Für diesen Report gibt es keine Prüfsumme.")
     return ReportVerify(**customer_report.verify(report))
 
@@ -243,7 +247,7 @@ async def create_report(
     report = db.get(Report, report_id)
     if report is None:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Report nicht gefunden")
-    return _to_out(report)
+    return report_to_out(report)
 
 
 @router.get("/{report_id}", response_model=ReportOut)
@@ -253,7 +257,7 @@ def get_report(
     report = db.get(Report, report_id)
     if report is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Report nicht gefunden")
-    return _to_out(report)
+    return report_to_out(report)
 
 
 @router.get("/{report_id}/download")

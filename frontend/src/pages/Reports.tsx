@@ -160,7 +160,7 @@ export default function ReportsPage() {
                 <tr key={r.id}>
                   <td style={{ whiteSpace: "nowrap" }}>
                     <strong>{r.report_no ?? `#${r.id}`}</strong>
-                    {r.kind !== "custom" && <div className="muted" style={{ fontSize: 12 }}>Capture-Report</div>}
+                    {r.kind !== "custom" && <div className="muted" style={{ fontSize: 12 }}>{r.kind === "fault" ? "Fehlersuche" : "Capture-Report"}</div>}
                   </td>
                   <td>
                     {r.title}
@@ -177,7 +177,7 @@ export default function ReportsPage() {
                     <div className="row" style={{ justifyContent: "flex-end", flexWrap: "nowrap" }}>
                       <a className="badge dim" href={r.html_url} target="_blank" rel="noreferrer">Öffnen</a>
                       {r.pdf_url && <a className="badge dim" href={r.pdf_url}>PDF</a>}
-                      {r.kind === "custom" && <button onClick={() => runVerify(r)}>Kontrolle</button>}
+                      {r.sha256 && <button onClick={() => runVerify(r)}>Kontrolle</button>}
                       {isAdmin && r.config && <button onClick={() => startFrom(r)} title="Auswahl als Vorlage für einen neuen Bericht übernehmen">Als Vorlage</button>}
                       {isAdmin && <button className="danger" onClick={() => remove(r)}>Löschen</button>}
                     </div>

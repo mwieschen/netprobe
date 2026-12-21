@@ -307,6 +307,17 @@ sets `sampled` / `packet_count` (true count via `capinfos`).
   `Report.data_json`) — sub-test results stay queryable in their own tables/pages. CLI:
   `diagnostics-run` (`--target`, `--tests`), `diagnostics-preset-add`/`-list`/`-delete`. See
   `docs/diagnostics.md`.
+- Fehlersuche (`app/api/faultfinder.py`, `/api/faultfinder`, page `FaultFinder.tsx`, model `FaultRun`) — ad-hoc fault
+  isolation on site. `fault_service.py` measures all segments simultaneously (own link, LAN/switches, router, provider,
+  internet references, DNS, VPN, services; L2 capture, load phase with speedtest) in one background thread
+  (`_run_lock`, 409 `FaultBusy`; interrupted runs closed in the lifespan) and adds stored tests via the
+  `customer_report` collectors. `fault_analysis.py` is pure: `diagnose(data)` blames a segment only if the problem is
+  also visible *behind* it, everything downstream is "Folge"; evidence combines as `1-Π(1-p)`, history alone is capped
+  (`_HISTORY_CAP`) and ranks below current findings; `attribute_outages()` merges simultaneous outages into one with a
+  common origin (outage spans are excluded from the per-source rating so they don't count twice). Missing data must
+  surface as `nodata`/`gaps`, never as "ok". `snmp_client.py` is a stdlib SNMPv2c GETBULK reader (read-only); the
+  community is never stored, logged or returned. Report: `Report.kind == "fault"` through
+  `customer_report.finalize()` (number, snapshot, hashes, `/verify`). See `docs/fehlersuche.md`.
 - Wachtl clients — netprobe is the central server for **unmodified** Wachtl Windows probes
   ([fkroczak/Wachtl](https://github.com/fkroczak/Wachtl); we do not change that code).
   `app/api/wachtl_probe.py` re-implements Wachtl's probe API v1 (`/api/probe/v1`: enroll, config with

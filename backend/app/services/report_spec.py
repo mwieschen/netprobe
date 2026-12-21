@@ -774,7 +774,7 @@ def evaluate(
             out.append(
                 _f(
                     "critical" if total >= 600 else "warning",
-                    f"{name}: {len(outages)} Ausfall{'' if len(outages) == 1 else 'e'}, "
+                    f"{name}: {len(outages)} {'Ausfall' if len(outages) == 1 else 'Ausfälle'}, "
                     f"zusammen {fmt_duration(total)}",
                     f"Längster Ausfall {fmt_duration(longest['duration_s'])} ab {local(longest['from'])}.",
                 )

@@ -23,9 +23,11 @@ import ClientDetailPage from "./pages/ClientDetail";
 import ClientsNotifyPage from "./pages/ClientsNotify";
 import DownloadsPage from "./pages/Downloads";
 import ReportsPage from "./pages/Reports";
+import FaultFinderPage from "./pages/FaultFinder";
 
 const NAV = [
   { to: "/", label: "Dashboard", end: true },
+  { to: "/faultfinder", label: "Fehlersuche" },
   { to: "/diagnostics", label: "Netzwerk-Diagnose" },
   { to: "/reports", label: "Berichte" },
   { to: "/clients", label: "Clients (Wachtl)" },
@@ -76,6 +78,7 @@ export default function App() {
         </div>
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/faultfinder" element={<FaultFinderPage />} />
           <Route path="/diagnostics" element={<NetworkDiagnosticsPage />} />
           <Route path="/reports" element={<ReportsPage />} />
           <Route path="/clients" element={<ClientsPage />} />

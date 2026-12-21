@@ -527,7 +527,7 @@ export interface Report {
   pdf_url: string | null;
   key_metrics: KeyMetric[];
   interpretations: Interpretation[];
-  kind: "capture" | "custom";
+  kind: "capture" | "custom" | "fault";
   report_no: string | null;
   sha256: string | null;
   period_start: string | null;
@@ -723,6 +723,95 @@ export interface RetransCorrelation {
   wan_failures: { target_id: number; ts: string; error: string | null }[];
   speedtests: { ts: string; ok: boolean; download_mbps: number | null; upload_mbps: number | null }[];
   correlated: boolean;
+}
+
+// --- Fehlersuche ---
+export type FaultRole = "switch" | "lan" | "wlan" | "vpn" | "vpn_peer" | "service";
+export type FaultStatus = "ok" | "warn" | "fail" | "info" | "nodata";
+
+export interface FaultTarget {
+  role: FaultRole;
+  name: string;
+  host: string;
+  port: number | null;
+  community?: string;
+}
+
+export interface FaultConfig {
+  targets: FaultTarget[];
+  interface: string;
+  duration_s: number;
+  speedtest: boolean;
+  expected_down: number | null;
+  expected_up: number | null;
+  history_hours: number;
+}
+
+export interface FaultRunSummary {
+  id: number;
+  ts: string;
+  finished_at: string | null;
+  status: "running" | "done" | "error";
+  phase: string;
+  progress: number;
+  level: "ok" | "warn" | "fail" | null;
+  headline: string | null;
+  error: string | null;
+}
+
+export interface FaultSuspect {
+  cause: string;
+  segment: string;
+  segment_label: string;
+  title: string;
+  confidence: string;
+  level: "fail" | "warn" | "info";
+  current: boolean;
+  evidence: { text: string; when: "now" | "history"; strong: boolean }[];
+  actions: string[];
+}
+
+export interface FaultPing {
+  sent: number;
+  loss_pct: number | null;
+  avg: number | null;
+  max: number | null;
+  jitter: number | null;
+}
+
+export interface FaultRun extends FaultRunSummary {
+  results: {
+    data: {
+      targets: {
+        id: number;
+        role: string;
+        name: string;
+        host: string;
+        port?: number | null;
+        idle: FaultPing | null;
+        load?: FaultPing;
+        tcp?: { ok: number; failed: number } | null;
+        mtu?: { ok: boolean; path_mtu: number | null };
+      }[];
+      speed: { down: number; up: number } | null;
+      history: {
+        items?: {
+          segment: string; type_label: string; name: string; detail: string; severity: "ok" | "warning" | "critical";
+          text: string; count: number; outages: number;
+        }[];
+      };
+    };
+    verdict: {
+      level: "ok" | "warn" | "fail";
+      headline: string;
+      suspects: FaultSuspect[];
+      segments: { key: string; label: string; status: FaultStatus; text: string }[];
+      cleared: { segment: string; text: string }[];
+      notes: { segment: string; text: string }[];
+      gaps: string[];
+      targets: { id: number; level: number | null; text: string; blocked: boolean }[];
+    };
+  } | null;
 }
 
 // --- Network Diagnostics ---

@@ -192,3 +192,25 @@ textarea {
 .rb-frame-empty p { max-width: 360px; }
 .rb-period { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center; }
 .rb-period input { width: 100%; min-width: 0; }
+
+/* Fehlersuche */
+.ff-chain { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 16px 0; }
+.ff-seg { background: var(--bg-card); border: 1px solid var(--border); border-top: 4px solid var(--text-dim); border-radius: 8px; padding: 10px 12px; }
+.ff-seg strong { display: block; }
+.ff-seg p { margin: 4px 0 0; font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
+.ff-seg.ok { border-top-color: var(--ok); }
+.ff-seg.warn { border-top-color: var(--warn); }
+.ff-seg.fail { border-top-color: var(--err); }
+.ff-seg.info { border-top-color: var(--accent); }
+.ff-verdict { border-left: 5px solid var(--text-dim); }
+.ff-verdict.ok { border-left-color: var(--ok); }
+.ff-verdict.warn { border-left-color: var(--warn); }
+.ff-verdict.fail { border-left-color: var(--err); }
+.ff-verdict h2 { font-size: 20px; margin-bottom: 6px; }
+.ff-list { margin: 4px 0 12px; padding-left: 18px; }
+.ff-list li { margin-bottom: 4px; }
+.ff-target { display: grid; grid-template-columns: 190px 1fr 1.2fr 90px 150px auto; gap: 8px; margin-bottom: 8px; align-items: center; }
+.ff-target input, .ff-target select { width: 100%; min-width: 0; }
+@media (max-width: 1000px) { .ff-target { grid-template-columns: 1fr 1fr; } }
+.ff-progress { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; margin-top: 10px; }
+.ff-progress div { height: 100%; background: var(--accent); transition: width 0.5s; }

@@ -4,6 +4,7 @@ from app.models.audit import AuditLog
 from app.models.capture import Capture
 from app.models.capture_job import CaptureJob
 from app.models.diagnostics import DiagnosticPreset, DiagnosticRun
+from app.models.fault import FaultRun
 from app.models.health_check import HealthCheckResult, HealthProbe
 from app.models.iperf import IperfResult
 from app.models.mtu import MtuTest
@@ -48,6 +49,7 @@ __all__ = [
     "CaptureJob",
     "DiagnosticPreset",
     "DiagnosticRun",
+    "FaultRun",
     "GeoipCache",
     "HealthCheckResult",
     "HealthProbe",

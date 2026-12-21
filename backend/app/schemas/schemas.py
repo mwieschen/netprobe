@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -787,6 +788,57 @@ class DiagnosticPresetOut(ORMModel):
     interface: str
     duration_s: int
     created_at: datetime
+
+
+# --- Fehlersuche ---
+class FaultTargetIn(BaseModel):
+    role: Literal["switch", "lan", "wlan", "vpn", "vpn_peer", "service"]
+    name: str = Field(default="", max_length=100)
+    host: str = Field(min_length=1, max_length=255)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    # Nur für die Abfrage; wird nie gespeichert oder zurückgegeben.
+    community: str = Field(default="", max_length=64)
+
+
+class FaultRunRequest(BaseModel):
+    targets: list[FaultTargetIn] = Field(default_factory=list, max_length=20)
+    interface: str = Field(default="", max_length=64)
+    duration_s: int = Field(default=60, ge=20, le=900)
+    speedtest: bool = True
+    expected_down: float | None = Field(default=None, gt=0, le=1_000_000)
+    expected_up: float | None = Field(default=None, gt=0, le=1_000_000)
+    # Gespeicherte Tests einbeziehen (0 = nur aktuelle Messung)
+    history_hours: int = Field(default=24, ge=0, le=720)
+
+
+class FaultRunSummary(ORMModel):
+    id: int
+    ts: datetime
+    finished_at: datetime | None
+    status: str
+    phase: str
+    progress: int
+    level: str | None
+    headline: str | None
+    error: str | None
+
+
+class FaultRunOut(FaultRunSummary):
+    results: dict | None = None
+
+
+class FaultReportRequest(BaseModel):
+    title: str = Field(default="Fehlersuche Netzwerk", max_length=200)
+    customer: str = Field(default="", max_length=200)
+    location: str = Field(default="", max_length=200)
+    reference: str = Field(default="", max_length=200)
+    tester: str = Field(default="", max_length=200)
+    conclusion: str = Field(default="", max_length=8000)
+
+
+class FaultMonitorOut(BaseModel):
+    started: int
+    already_running: int
 
 
 # --- Settings ---

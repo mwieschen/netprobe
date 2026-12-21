@@ -66,6 +66,9 @@ ignore = ["B008"]  # FastAPI Depends() im Default-Argument ist gewollt
 [tool.ruff.lint.per-file-ignores]
 # Druckvorlage (CSS/HTML-Strings) – Umbrüche mitten in Markup machen sie unlesbarer.
 "app/services/customer_report_html.py" = ["E501"]
+"app/services/fault_report_html.py" = ["E501"]
+# Befundtexte in ganzen Sätzen
+"app/services/fault_analysis.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.12"

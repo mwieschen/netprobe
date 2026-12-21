@@ -17,6 +17,10 @@ durch und ermöglicht sichere Packet Captures mit Basisanalyse – alles lokal,
 
 ## Funktionsumfang
 
+- **Fehlersuche** – ein Klick misst Messanschluss, LAN/Switche, Router, Provider, Internet, DNS, VPN und
+  Dienste gleichzeitig, bezieht die gespeicherten Tests ein und nennt den wahrscheinlich fehlerhaften
+  Abschnitt mit Belegen und nächsten Schritten; daraus entsteht auf Knopfdruck ein Bericht zum
+  Übermitteln. Details: [`docs/fehlersuche.md`](docs/fehlersuche.md).
 - **Network Diagnostics** – zentrale Seite: Ping, aktive TCP-Retransmissions, MTU,
   Broadcast-Analyse, Traceroute und Speedtest gebündelt zu bis zu 10 frei
   wählbaren Zielen, mit Ampel-Status (OK/WARN/KRITISCH) je Ziel und gesamt,

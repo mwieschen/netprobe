@@ -202,9 +202,9 @@ def run_capture(db: Session, capture: Capture) -> Capture:
 
 
 def run_capture_window(
-    iface: str, out_path: Path, duration_s: int, bpf: str | None = None
+    iface: str, out_path: Path, duration_s: int, bpf: str | None = None, max_packets: int | None = None
 ) -> Path | None:
-    """Blockierender Kurz-Mitschnitt (für den parallelen VoIP-Test-Mitschnitt).
+    """Blockierender Kurz-Mitschnitt (parallel zu VoIP-Test, Diagnose, Fehlersuche).
 
     Validiert Interface/BPF, ruft ``dumpcap`` mit ``-a duration:`` und gibt die
     geschriebene Datei zurück oder ``None``. Kein DB-Zugriff. Fehler werden nur
@@ -215,7 +215,7 @@ def run_capture_window(
     try:
         args = build_dumpcap_args(
             validate_iface(iface), out_path, duration_s,
-            max_packets=None, max_filesize_mb=None, ringbuffer=None,
+            max_packets=max_packets, max_filesize_mb=None, ringbuffer=None,
             bpf=validate_bpf(bpf),
         )
         proc = run_sync(args, timeout=duration_s + 20)

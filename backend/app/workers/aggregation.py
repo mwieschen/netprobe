@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.timeutils import utcnow
 from app.db.session import session_scope
+from app.models.fault import FaultRun
 from app.models.health_check import HealthCheckResult
 from app.models.ping import PingAggregate, PingSample
 from app.models.retransmission import RetransmissionTest
@@ -154,6 +155,7 @@ def cleanup_retention() -> None:
         # Targets/Timeline hängen per ON DELETE CASCADE an retransmission_tests.
         n9 = db.query(RetransmissionTest).filter(RetransmissionTest.ts < retrans_cutoff).delete()
         _prune_retransmission_captures(retrans_cutoff)
+        db.query(FaultRun).filter(FaultRun.ts < res_cutoff).delete()
 
         if n1 or n2 or n3 or n4 or n5 or n6 or n7 or n8 or n9:
             log.info(
