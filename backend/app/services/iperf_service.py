@@ -125,6 +125,29 @@ class Iperf3ServerManager:
     def __init__(self) -> None:
         self._proc: asyncio.subprocess.Process | None = None
         self._port: int = settings.iperf3_server_port
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+
+    @contextlib.contextmanager
+    def temporary(self):
+        """Server für die Dauer des Blocks bereitstellen (aus Threads) → Port.
+
+        Läuft er bereits, wird er mitbenutzt; sonst danach wieder beendet. Der gespeicherte
+        Wunschzustand bleibt unverändert.
+        """
+        if self.is_running() or self._loop is None:
+            yield self._port
+            return
+        asyncio.run_coroutine_threadsafe(self._spawn(), self._loop).result(timeout=10)
+        started = self._proc
+        try:
+            yield self._port
+        finally:
+            # Nur beenden, was hier gestartet wurde (die Seite iperf3 kann ihn inzwischen ersetzt haben).
+            if self._proc is started:
+                asyncio.run_coroutine_threadsafe(self._kill(), self._loop).result(timeout=10)
 
     @property
     def port(self) -> int:

@@ -37,3 +37,16 @@ class Report(Base):
     data_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     has_pdf: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # --- Kundenbericht (kind == "custom") ---------------------------------
+    # "capture" = klassischer PCAP-/Retransmission-Report, "custom" = frei
+    # zusammengestellter Kundenbericht (``customer_report``).
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="capture", server_default="capture")
+    report_no: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    # Auswahl, aus der der Bericht erzeugt wurde (zum erneuten Erzeugen/Anpassen).
+    config_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    period_start: Mapped[datetime | None] = utc_column(nullable=True)
+    period_end: Mapped[datetime | None] = utc_column(nullable=True)
+    # SHA-256 über ``data_json`` (steht im Bericht) und über die erzeugte HTML-Datei.
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    html_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)

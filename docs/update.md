@@ -57,6 +57,19 @@ Beispiel:
    Ende – **ohne** Neustart
 4. sonst: **Snapshot** → Dienst stoppen → geänderte Komponenten einspielen →
    Migrationen + Prüfung → Unit/nginx/logrotate → Dienst starten → Smoke-Tests
+   (Healthcheck, Berichts-API, nginx)
+
+In **jedem** Update-Lauf (auch wenn sonst nichts zu tun ist) prüft der Installer die
+PDF-Erzeugung für Berichte: fehlt WeasyPrint im venv – etwa weil die Erstinstallation
+ohne Netz lief –, wird es nachinstalliert und mit einem Mini-Bericht als Dienstbenutzer
+getestet. Ein Fehlschlag bricht das Update nie ab; Berichte gibt es dann nur als HTML
+(„Report-PDF: nur HTML …“ in der Zusammenfassung).
+
+**Update auf 1.3.0 (Kundenbericht):** Migration `0018_customer_report` ergänzt die
+Tabelle `reports` um Bericht-Nr., Zeitraum, Auswahl und Prüfsummen – bestehende Berichte
+bleiben erhalten. Der Snapshot vor dem Update enthält die Datenbank im alten Stand; ein
+`--rollback` stellt ihn samt Code wieder her. Danach erzeugte Berichtsdateien in
+`/var/lib/netprobe/reports/` bleiben beim Rollback liegen (ohne DB-Eintrag, unschädlich).
 5. Schlägt ab dem Snapshot irgendein Schritt fehl (Build, pip, Migration, Prüfung,
    Backend antwortet nach 30 s nicht), wird **automatisch auf den Snapshot
    zurückgerollt** und der vorherige Stand wieder gestartet.

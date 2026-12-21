@@ -15,11 +15,11 @@ from app.api.deps import client_ip, get_current_user, require_admin
 from app.core.config import settings
 from app.core.timeutils import utcnow
 from app.db.session import get_db, session_scope
-from app.models.ping import PingSample
+from app.models.ping import PingJob, PingSample
 from app.models.retransmission import RetransmissionTargetConfig, RetransmissionTest
 from app.models.speedtest import SpeedtestResult
 from app.models.user import User
-from app.models.wan import WanResult
+from app.models.wan import WanResult, WanTarget
 from app.schemas.schemas import (
     RetransReportRequest,
     RetransStartRequest,
@@ -159,22 +159,27 @@ def get_correlation(
     window_start = test.ts - pad
     window_end = test.ts + timedelta(seconds=test.duration_s) + pad
 
+    def same(model):
+        return model.device_id.is_(test.device_id)
+
     ping_failures = db.execute(
         select(PingSample)
-        .where(PingSample.ts.between(window_start, window_end), PingSample.ok.is_(False))
+        .join(PingJob, PingJob.id == PingSample.job_id)
+        .where(PingSample.ts.between(window_start, window_end), PingSample.ok.is_(False), same(PingJob))
         .limit(200)
     ).scalars().all()
 
     wan_failures = db.execute(
         select(WanResult)
-        .where(WanResult.ts.between(window_start, window_end), WanResult.ok.is_(False))
+        .join(WanTarget, WanTarget.id == WanResult.target_id)
+        .where(WanResult.ts.between(window_start, window_end), WanResult.ok.is_(False), same(WanTarget))
         .order_by(WanResult.ts)
         .limit(50)
     ).scalars().all()
 
     speedtests = db.execute(
         select(SpeedtestResult)
-        .where(SpeedtestResult.ts.between(window_start, window_end))
+        .where(SpeedtestResult.ts.between(window_start, window_end), same(SpeedtestResult))
         .order_by(SpeedtestResult.ts)
         .limit(10)
     ).scalars().all()

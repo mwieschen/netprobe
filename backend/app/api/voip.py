@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import client_ip, get_current_user, require_admin
+from app.api.devices import device_ids, ensure_own, run_remote
 from app.api.timerange import resolve_range, thinned_rows
 from app.core.config import settings
 from app.db.session import get_db, session_scope
@@ -84,6 +85,8 @@ def _server_to_out(db: Session, server: VoipServer) -> VoipServerOut:
     ).scalar_one_or_none()
     return VoipServerOut(
         id=server.id,
+        device_id=server.device_id,
+        master_id=server.master_id,
         name=server.name,
         host=server.host,
         sip_port=server.sip_port,
@@ -113,14 +116,15 @@ def create_server(
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ) -> VoipServerOut:
-    server = VoipServer(**payload.model_dump())
-    db.add(server)
+    data = payload.model_dump(exclude={"devices"})
+    servers = [VoipServer(**data, device_id=d) for d in device_ids(db, payload.devices)]
+    db.add_all(servers)
     audit.record(db, "voip_server_create", user_id=user.id, username=user.username,
                  detail=payload.name, ip=client_ip(request))
     db.commit()
-    db.refresh(server)
+    db.refresh(servers[0])
     scheduler_service.sync_voip_jobs()
-    return _server_to_out(db, server)
+    return _server_to_out(db, servers[0])
 
 
 @router.patch("/servers/{server_id}", response_model=VoipServerOut)
@@ -133,6 +137,7 @@ def update_server(
     server = db.get(VoipServer, server_id)
     if server is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "3CX-Server nicht gefunden")
+    ensure_own(server)
     for k, v in payload.model_dump(exclude_unset=True).items():
         setattr(server, k, v)
     audit.record(db, "voip_server_update", user_id=user.id, username=user.username, detail=str(server_id))
@@ -151,6 +156,7 @@ def delete_server(
     server = db.get(VoipServer, server_id)
     if server is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "3CX-Server nicht gefunden")
+    ensure_own(server)
     db.delete(server)
     audit.record(db, "voip_server_delete", user_id=user.id, username=user.username, detail=str(server_id))
     db.commit()
@@ -178,6 +184,20 @@ async def run_test_now(
     db.commit()
 
     p = payload
+    if server.device_id is not None:
+        if p.username or p.password or p.capture_interface:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Anmeldung und Mitschnitt gehen nur auf dem Gerät selbst, nicht über eine Probe.",
+            )
+        await run_remote(server.device_id, "voip", server_id)
+        db.rollback()
+        latest = db.execute(
+            select(VoipTest).where(VoipTest.server_id == server_id).order_by(VoipTest.ts.desc()).limit(1)
+        ).scalar_one_or_none()
+        if latest is None:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Die Probe hat kein Ergebnis geliefert")
+        return _test_to_out(latest)
 
     def _job() -> int:
         with session_scope() as s:

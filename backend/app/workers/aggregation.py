@@ -10,8 +10,9 @@ from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.timeutils import utcnow
 from app.db.session import session_scope
+from app.models.fault import FaultRun
 from app.models.health_check import HealthCheckResult
-from app.models.ping import PingAggregate, PingSample
+from app.models.ping import PingAggregate, PingJob, PingSample
 from app.models.retransmission import RetransmissionTest
 from app.models.speedtest import SpeedtestResult
 from app.models.traceroute import GeoipCache, Traceroute
@@ -37,6 +38,7 @@ def aggregate_ping_samples() -> None:
     current_bucket = _floor_bucket(now)
 
     with session_scope() as db:
+        remote = set(db.execute(select(PingJob.id).where(PingJob.device_id.is_not(None))).scalars())
         job_ids = [row[0] for row in db.execute(select(PingSample.job_id).distinct())]
         for job_id in job_ids:
             # letzten aggregierten Bucket ermitteln
@@ -49,10 +51,15 @@ def aggregate_ping_samples() -> None:
                 q = q.where(PingSample.ts >= last + timedelta(seconds=BUCKET_SECONDS))
             samples = db.execute(q.order_by(PingSample.ts)).scalars().all()
 
+            # Probes liefern nach: der Bucket ihres letzten Werts kann noch unvollständig sein.
+            end = current_bucket
+            if job_id in remote and samples:
+                end = min(end, _floor_bucket(samples[-1].ts))
+
             buckets: dict = {}
             for s in samples:
                 b = _floor_bucket(s.ts)
-                if b >= current_bucket:
+                if b >= end:
                     continue  # laufenden Bucket auslassen
                 buckets.setdefault(b, []).append(s)
 
@@ -154,6 +161,7 @@ def cleanup_retention() -> None:
         # Targets/Timeline hängen per ON DELETE CASCADE an retransmission_tests.
         n9 = db.query(RetransmissionTest).filter(RetransmissionTest.ts < retrans_cutoff).delete()
         _prune_retransmission_captures(retrans_cutoff)
+        db.query(FaultRun).filter(FaultRun.ts < res_cutoff).delete()
 
         if n1 or n2 or n3 or n4 or n5 or n6 or n7 or n8 or n9:
             log.info(

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, ApiError, AuditEntry } from "../api";
 import { useAuth } from "../auth";
-import { ErrorBox } from "../components/common";
+import { ErrorBox, ManagedNote } from "../components/common";
 import { fmtDateTime } from "../util";
 
 interface Settings {
@@ -14,6 +14,8 @@ interface Settings {
   capture_max_size_mb: number;
   ping_raw_retention_days: number;
   timezone: string;
+  managed_by: string | null;
+  probes: number;
 }
 
 export default function SettingsPage() {
@@ -31,6 +33,8 @@ export default function SettingsPage() {
 
   if (!isAdmin) return <div className="warn-box">Nur Administratoren können Einstellungen ändern.</div>;
   if (!settings) return <ErrorBox error={error} />;
+
+  const locked = settings.managed_by !== null;
 
   async function save() {
     setError(null);
@@ -54,23 +58,30 @@ export default function SettingsPage() {
     <div>
       <h1>Einstellungen</h1>
       <ErrorBox error={error} />
+      <ManagedNote master={settings.managed_by} />
+      {!settings.managed_by && settings.probes > 0 && (
+        <p className="muted">
+          Änderungen gelten automatisch auch für {settings.probes === 1 ? "die gekoppelte Probe" : `alle ${settings.probes} gekoppelten Probes`}.
+          Welche Probe Speedtests und Retransmission-Messungen ausführt, wird unter <a href="/probes">Probes</a> gewählt.
+        </p>
+      )}
 
       <div className="grid cols-2">
         <div className="card">
           <h2>Geplante Speedtests</h2>
           <div className="field">
             <label>
-              <input type="checkbox" checked={settings.speedtest_enabled}
+              <input type="checkbox" disabled={locked} checked={settings.speedtest_enabled}
                 onChange={(e) => setSettings({ ...settings, speedtest_enabled: e.target.checked })} /> Aktiviert
             </label>
           </div>
           <div className="field"><label>Intervall (Minuten, 0 = aus)</label>
-            <input type="number" value={settings.speedtest_interval_min}
+            <input type="number" disabled={locked} value={settings.speedtest_interval_min}
               onChange={(e) => setSettings({ ...settings, speedtest_interval_min: +e.target.value })} /></div>
           <div className="field"><label>Fester Server-ID (leer = Auto)</label>
-            <input type="number" value={settings.speedtest_server_id ?? ""}
+            <input type="number" disabled={locked} value={settings.speedtest_server_id ?? ""}
               onChange={(e) => setSettings({ ...settings, speedtest_server_id: e.target.value ? +e.target.value : null })} /></div>
-          <button className="primary" onClick={save}>Speichern</button>
+          <button className="primary" disabled={locked} onClick={save}>Speichern</button>
           {saved && <span className="badge ok" style={{ marginLeft: 10 }}>Gespeichert</span>}
         </div>
 
@@ -78,16 +89,16 @@ export default function SettingsPage() {
           <h2>Geplantes Retransmission-Monitoring</h2>
           <div className="field">
             <label>
-              <input type="checkbox" checked={settings.retrans_enabled}
+              <input type="checkbox" disabled={locked} checked={settings.retrans_enabled}
                 onChange={(e) => setSettings({ ...settings, retrans_enabled: e.target.checked })} /> Aktiviert
             </label>
           </div>
           <div className="field"><label>Intervall (Minuten, 0 = aus)</label>
-            <input type="number" value={settings.retrans_scheduled_interval_min}
+            <input type="number" disabled={locked} value={settings.retrans_scheduled_interval_min}
               onChange={(e) => setSettings({ ...settings, retrans_scheduled_interval_min: +e.target.value })} /></div>
           <p className="muted">Läuft auf dem in <code>NETPROBE_RETRANS_DEFAULT_INTERFACE</code>
             konfigurierten Interface (Standard <code>auto</code> = Interface der Default-Route). Übersicht aller geplanten Tests: <a href="/scheduler">Scheduler</a>.</p>
-          <button className="primary" onClick={save}>Speichern</button>
+          <button className="primary" disabled={locked} onClick={save}>Speichern</button>
           {saved && <span className="badge ok" style={{ marginLeft: 10 }}>Gespeichert</span>}
         </div>
 

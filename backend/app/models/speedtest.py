@@ -13,6 +13,8 @@ class SpeedtestResult(Base):
     __tablename__ = "speedtest_results"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # Messendes Gerät: None = dieses hier, sonst die Probe (RemoteProbe.id), siehe services/device_sync
+    device_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ts: Mapped[datetime] = utc_column(default=utcnow, index=True, nullable=False)
     ok: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     download_mbps: Mapped[float | None] = mapped_column(Float, nullable=True)

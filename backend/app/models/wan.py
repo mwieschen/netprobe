@@ -13,6 +13,10 @@ class WanTarget(Base):
     __tablename__ = "wan_targets"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # Messendes Gerät: None = dieses hier, sonst die Probe (RemoteProbe.id), siehe services/device_sync
+    device_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Nur auf einer Probe: ID dieses Ziels beim Master, der es vorgibt
+    master_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     host: Mapped[str] = mapped_column(String(255), nullable=False)
     interval_s: Mapped[int] = mapped_column(Integer, default=60, nullable=False)

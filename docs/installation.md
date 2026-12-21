@@ -40,16 +40,16 @@ Der Installer zeigt jeden Schritt als `==> [n/11] …` an:
 | Schritt | Inhalt |
 |---|---|
 | 1 Vorbedingungen | Ubuntu-Version, Internet, freier Speicher, Port-80-Konflikt |
-| 2 Systempakete | nur fehlende Pakete; Speedtest-CLI (Ookla-Repo, sonst Tarball); Node.js nur bei Bedarf |
+| 2 Systempakete | nur fehlende Pakete; optional `fonts-liberation`/`libharfbuzz-subset0` für Report-PDFs (fehlertolerant); Speedtest-CLI (Ookla-Repo, sonst Tarball); Node.js nur bei Bedarf |
 | 3 Benutzer und Verzeichnisse | Systembenutzer `netprobe`, `/var/lib/netprobe`, Capture-Verzeichnis, Capabilities |
 | 4 Konfiguration | `/etc/netprobe/netprobe.env` mit zufälligem `SECRET_KEY` (bestehende Datei bleibt) |
-| 5 Backend | Code nach `/opt/netprobe/backend`, venv, Python-Abhängigkeiten (inkl. WeasyPrint, falls möglich) |
+| 5 Backend | Code nach `/opt/netprobe/backend`, venv, Python-Abhängigkeiten (inkl. WeasyPrint, falls möglich) und PDF-Selbsttest als Dienstbenutzer – Ergebnis „Report-PDF“ in der Zusammenfassung |
 | 6 Frontend | vorgebautes `dist` übernehmen oder bauen (prüft vorher ~1 GB freien Platz in `/tmp`) |
 | 7 Datenbank | `alembic upgrade head`, danach Prüfung `alembic current` = `heads` |
 | 8 Admin-Benutzer | nur, wenn noch kein Benutzer existiert |
 | 9 systemd | `netprobe.service` aktivieren und starten; `netprobe-iperf3.service` installiert (inaktiv) |
 | 10 nginx & Co. | nginx-Site, logrotate, GeoIP (optional), UFW-Regeln 80/443 **nur wenn UFW aktiv ist** |
-| 11 Smoke-Tests | Backend-Healthcheck (wartet bis 30 s) und nginx-Proxy |
+| 11 Smoke-Tests | Backend-Healthcheck (wartet bis 30 s), Berichts-API und nginx-Proxy |
 
 Zum Schluss erscheint eine Zusammenfassung mit URL:
 

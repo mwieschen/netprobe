@@ -159,6 +159,24 @@ Der einzige Endpunkt, den Client-PCs erreichen müssen; standardmäßig **abgesc
 - Die Weltkarte im UI lädt **OpenStreetMap-Kacheln** direkt im Browser des
   Betrachters (`tile.openstreetmap.org`).
 
+## Fehlersuche: SNMP und Messziele
+
+- Die SNMP-Community ist optional, wird nur für den laufenden Lauf im Speicher gehalten und **weder
+  gespeichert noch protokolliert noch zurückgegeben**. SNMPv2c überträgt sie im Klartext: nur eine reine
+  Lese-Community verwenden. netprobe liest ausschließlich, es schreibt nie per SNMP.
+- Der Lauf pingt feste Internet-Referenzen (1.1.1.1, 8.8.8.8, 9.9.9.9) und stellt DNS-Anfragen für
+  bekannte Namen an die lokalen sowie an öffentliche DNS-Server (1.1.1.1, 8.8.8.8).
+- Starten, Löschen, Bericht und Dauerüberwachung erfordern Admin-Rechte.
+
+## Probes (`/api/remote/v1`)
+
+- Anmeldung mit einmaligem Code (48 h), danach Bearer-Token je Probe; der Master speichert nur SHA-256-Prüfsummen,
+  die Probe ihr Token verschlüsselt (Schlüssel aus `NETPROBE_SECRET_KEY`).
+- Die Probe prüft den SPKI-Pin des Masters direkt nach dem TLS-Handshake, vor dem ersten gesendeten Byte.
+- Aufträge und Ergebnisse werden auf beiden Seiten streng validiert; eine Probe misst nur und führt keine
+  freien Befehle aus. Messwerte nimmt der Master nur zu Zielen an, die er dieser Probe zugeordnet hat.
+  Der iperf3-Server des Masters läuft nur während der Durchsatzmessung. Details: `docs/probes.md`.
+
 ## Datenschutz / keine Cloud
 
 - Außer der oben genannten optionalen Geo-Auflösung werden **keine externen

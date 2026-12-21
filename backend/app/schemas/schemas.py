@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ORMModel(BaseModel):
@@ -40,6 +41,7 @@ class UserUpdate(BaseModel):
 # --- Speedtest ---
 class SpeedtestOut(ORMModel):
     id: int
+    device_id: int | None = None
     ts: datetime
     ok: bool
     download_mbps: float | None
@@ -55,6 +57,8 @@ class SpeedtestOut(ORMModel):
 
 class SpeedtestRunRequest(BaseModel):
     server_id: int | None = None
+    # 0 = dieses Gerät, sonst Probe-ID
+    device: int = 0
 
 
 # --- WAN ---
@@ -68,7 +72,8 @@ class WanTargetBase(BaseModel):
 
 
 class WanTargetCreate(WanTargetBase):
-    pass
+    # Messende Geräte: 0 = dieses, sonst Probe-ID. Je Gerät entsteht ein eigenes Ziel.
+    devices: list[int] = Field(default=[0], min_length=1, max_length=17)
 
 
 class WanTargetUpdate(BaseModel):
@@ -82,6 +87,8 @@ class WanTargetUpdate(BaseModel):
 
 class WanTargetOut(ORMModel):
     id: int
+    device_id: int | None = None
+    master_id: int | None = None
     name: str
     host: str
     interval_s: int
@@ -106,14 +113,21 @@ class WanResultOut(ORMModel):
 
 
 # --- Dauerping ---
-class PingJobCreate(BaseModel):
+class PingJobBase(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     host: str = Field(min_length=1, max_length=255)
     interval_s: int = Field(default=1, ge=1, le=3600)
 
 
+class PingJobCreate(PingJobBase):
+    # Messende Geräte: 0 = dieses, sonst Probe-ID. Je Gerät entsteht ein eigenes Ziel.
+    devices: list[int] = Field(default=[0], min_length=1, max_length=17)
+
+
 class PingJobOut(ORMModel):
     id: int
+    device_id: int | None = None
+    master_id: int | None = None
     name: str
     host: str
     interval_s: int
@@ -328,6 +342,14 @@ class ReportOut(ORMModel):
     pdf_url: str | None = None
     key_metrics: list[KeyMetric] = []
     interpretations: list[Interpretation] = []
+    # Kundenbericht
+    kind: str = "capture"
+    report_no: str | None = None
+    sha256: str | None = None
+    period_start: datetime | None = None
+    period_end: datetime | None = None
+    verdict: dict | None = None
+    config: dict | None = None
 
 
 class ReportPreview(BaseModel):
@@ -335,6 +357,77 @@ class ReportPreview(BaseModel):
     sections: list[str]
     key_metrics: list[KeyMetric]
     interpretations: list[Interpretation]
+
+
+# --- Kundenbericht ---
+class CustomReportBlock(BaseModel):
+    type: str = Field(min_length=1, max_length=32)
+    id: str = Field(min_length=1, max_length=300)
+    fields: list[str] = Field(default_factory=list, max_length=40)
+    charts: list[str] = Field(default_factory=list, max_length=10)
+    table: bool = False
+    outages: bool = True
+    findings: bool = True
+    hops: bool = True
+    comment: str = Field(default="", max_length=4000)
+    # Zahlen (z. B. vereinbarte Rate, eigene Schwellen) bzw. "profile" als Text.
+    params: dict[str, float | str | None] = Field(default_factory=dict)
+
+
+class CustomReportOverlaySeries(BaseModel):
+    type: str = Field(min_length=1, max_length=32)
+    id: str = Field(min_length=1, max_length=300)
+    metric: str = Field(min_length=1, max_length=32)
+
+
+class CustomReportOverlay(BaseModel):
+    title: str = Field(default="", max_length=200)
+    individual: bool = True
+    series: list[CustomReportOverlaySeries] = Field(min_length=1, max_length=10)
+
+
+class CustomReportConfig(BaseModel):
+    title: str = Field(default="Prüfbericht Netzwerkqualität", max_length=200)
+    customer: str = Field(default="", max_length=200)
+    location: str = Field(default="", max_length=200)
+    reference: str = Field(default="", max_length=200)
+    tester: str = Field(default="", max_length=200)
+    conclusion: str = Field(default="", max_length=8000)
+    notes: str = Field(default="", max_length=8000)
+    start: datetime
+    end: datetime
+    blocks: list[CustomReportBlock] = Field(default_factory=list, max_length=40)
+    overlays: list[CustomReportOverlay] = Field(default_factory=list, max_length=12)
+    show_summary: bool = True
+    show_findings: bool = True
+    show_method: bool = True
+    show_signature: bool = True
+
+
+class CustomReportPreview(BaseModel):
+    html: str
+    verdict: dict
+    findings: int
+
+
+class ReportProfile(BaseModel):
+    company: str = Field(default="", max_length=500)
+    company_address: str = Field(default="", max_length=500)
+    tester: str = Field(default="", max_length=500)
+    footer_note: str = Field(default="", max_length=500)
+
+
+class ReportVerify(BaseModel):
+    report_id: int
+    report_no: str | None
+    sha256: str | None
+    computed_sha256: str
+    data_ok: bool
+    html_sha256: str | None
+    computed_html_sha256: str | None
+    html_ok: bool
+    pdf_present: bool
+    ok: bool
 
 
 # --- VoIP / 3CX ---
@@ -351,7 +444,8 @@ class VoipServerBase(BaseModel):
 
 
 class VoipServerCreate(VoipServerBase):
-    pass
+    # Messende Geräte: 0 = dieses, sonst Probe-ID. Je Gerät entsteht ein eigenes Ziel.
+    devices: list[int] = Field(default=[0], min_length=1, max_length=17)
 
 
 class VoipServerUpdate(BaseModel):
@@ -408,6 +502,8 @@ class VoipTestOut(BaseModel):
 
 class VoipServerOut(VoipServerBase):
     id: int
+    device_id: int | None = None
+    master_id: int | None = None
     created_at: datetime
     last_test: VoipTestOut | None = None
 
@@ -446,7 +542,8 @@ class TracerouteTargetBase(BaseModel):
 
 
 class TracerouteTargetCreate(TracerouteTargetBase):
-    pass
+    # Messende Geräte: 0 = dieses, sonst Probe-ID. Je Gerät entsteht ein eigenes Ziel.
+    devices: list[int] = Field(default=[0], min_length=1, max_length=17)
 
 
 class TracerouteTargetUpdate(BaseModel):
@@ -463,6 +560,8 @@ class TracerouteTargetUpdate(BaseModel):
 
 class TracerouteTargetOut(TracerouteTargetBase):
     id: int
+    device_id: int | None = None
+    master_id: int | None = None
     created_at: datetime
 
 
@@ -496,6 +595,7 @@ class TracerouteHopOut(ORMModel):
 
 class TracerouteOut(ORMModel):
     id: int
+    device_id: int | None = None
     ts: datetime
     target_id: int | None
     target: str
@@ -513,6 +613,7 @@ class TracerouteOut(ORMModel):
 
 class TracerouteListItem(ORMModel):
     id: int
+    device_id: int | None = None
     ts: datetime
     target_id: int | None
     target: str
@@ -538,7 +639,8 @@ class HealthProbeBase(BaseModel):
 
 
 class HealthProbeCreate(HealthProbeBase):
-    pass
+    # Messende Geräte: 0 = dieses, sonst Probe-ID. Je Gerät entsteht ein eigenes Ziel.
+    devices: list[int] = Field(default=[0], min_length=1, max_length=17)
 
 
 class HealthProbeUpdate(BaseModel):
@@ -563,6 +665,8 @@ class HealthCheckResultOut(ORMModel):
 
 class HealthProbeOut(HealthProbeBase):
     id: int
+    device_id: int | None = None
+    master_id: int | None = None
     created_at: datetime
     last_result: HealthCheckResultOut | None = None
 
@@ -608,6 +712,7 @@ class RetransTimelinePointOut(ORMModel):
 
 class RetransTestOut(ORMModel):
     id: int
+    device_id: int | None = None
     ts: datetime
     source: str
     interface: str
@@ -710,6 +815,120 @@ class DiagnosticPresetOut(ORMModel):
     created_at: datetime
 
 
+# --- Fehlersuche ---
+class FaultTargetIn(BaseModel):
+    role: Literal["switch", "lan", "wlan", "vpn", "vpn_peer", "service"]
+    name: str = Field(default="", max_length=100)
+    host: str = Field(min_length=1, max_length=255)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    # Nur für die Abfrage; wird nie gespeichert oder zurückgegeben.
+    community: str = Field(default="", max_length=64)
+
+
+class FaultRunRequest(BaseModel):
+    targets: list[FaultTargetIn] = Field(default_factory=list, max_length=20)
+    interface: str = Field(default="", max_length=64)
+    duration_s: int = Field(default=60, ge=20, le=900)
+    speedtest: bool = True
+    expected_down: float | None = Field(default=None, gt=0, le=1_000_000)
+    expected_up: float | None = Field(default=None, gt=0, le=1_000_000)
+    # Gespeicherte Tests einbeziehen (0 = nur aktuelle Messung)
+    history_hours: int = Field(default=24, ge=0, le=720)
+    # Mitmessende Probes; None = alle, die gerade verbunden sind
+    probe_ids: list[int] | None = Field(default=None, max_length=32)
+    throughput: bool = True
+
+
+class FaultRunSummary(ORMModel):
+    id: int
+    ts: datetime
+    finished_at: datetime | None
+    status: str
+    phase: str
+    progress: int
+    level: str | None
+    headline: str | None
+    error: str | None
+
+
+class FaultRunOut(FaultRunSummary):
+    results: dict | None = None
+
+
+class FaultReportRequest(BaseModel):
+    title: str = Field(default="Fehlersuche Netzwerk", max_length=200)
+    customer: str = Field(default="", max_length=200)
+    location: str = Field(default="", max_length=200)
+    reference: str = Field(default="", max_length=200)
+    tester: str = Field(default="", max_length=200)
+    conclusion: str = Field(default="", max_length=8000)
+
+
+class FaultMonitorOut(BaseModel):
+    started: int
+    already_running: int
+
+
+# --- Probes (weitere netprobe-Geräte als Messpunkte) ---
+class RemoteProbeIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    location: str = Field(default="", max_length=200)
+    kind: Literal["lan", "remote"] = "lan"
+
+    @field_validator("name")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Name fehlt")
+        return v.strip()
+
+
+class RemoteProbeCreate(RemoteProbeIn):
+    # Adresse des Masters aus Sicht der Probe
+    address: str = Field(min_length=1, max_length=300)
+
+
+class RemoteProbeCodeRequest(BaseModel):
+    address: str = Field(min_length=1, max_length=300)
+
+
+class RemoteProbeOut(BaseModel):
+    id: int
+    name: str
+    location: str
+    kind: str
+    status: str
+    online: bool
+    last_seen: datetime | None
+    last_ip: str | None
+    hostname: str
+    version: str
+    code_expires: datetime | None
+    # Verteilung der Einstellungen: "current" | "pending" | "unsupported" (Probe zu alt);
+    # None = nicht verbunden
+    settings_state: str | None = None
+    speedtest_enabled: bool = False
+    retrans_enabled: bool = False
+
+
+class RemoteProbeCodeOut(BaseModel):
+    probe: RemoteProbeOut
+    # Klartext nur in dieser einen Antwort
+    code: str
+
+
+class DeviceAssignRequest(BaseModel):
+    kind: Literal["ping", "wan", "voip", "traceroute", "health", "speedtest", "retransmission"]
+    # Ein beliebiges Ziel der Zeile; entfällt bei Speedtest und Retransmission-Monitoring
+    id: int | None = None
+    device: int = Field(ge=0)
+    enabled: bool
+
+
+class ProbeJoinRequest(BaseModel):
+    code: str = Field(min_length=10, max_length=3000)
+
+
 # --- Settings ---
 class SettingsOut(BaseModel):
     speedtest_enabled: bool
@@ -721,6 +940,10 @@ class SettingsOut(BaseModel):
     capture_max_size_mb: int
     ping_raw_retention_days: int
     timezone: str
+    # Adresse des Masters, wenn dieses Gerät als Probe von dort verwaltet wird
+    managed_by: str | None = None
+    # Gekoppelte Probes, an die diese Einstellungen verteilt werden
+    probes: int = 0
 
 
 class SettingsUpdate(BaseModel):
@@ -730,12 +953,24 @@ class SettingsUpdate(BaseModel):
     retrans_enabled: bool | None = None
     retrans_scheduled_interval_min: int | None = Field(default=None, ge=0, le=1440)
 
+    @field_validator(
+        "speedtest_enabled", "speedtest_interval_min", "retrans_enabled", "retrans_scheduled_interval_min"
+    )
+    @classmethod
+    def _not_null(cls, v: bool | int | None) -> bool | int:
+        # Weglassen heißt „nicht ändern“; ausdrücklich leer ist nur bei der Server-ID sinnvoll.
+        if v is None:
+            raise ValueError("Wert darf nicht leer sein")
+        return v
+
 
 # --- Scheduler (Übersicht & globale Automatisierung) ---
 class SchedulerJobOut(BaseModel):
     id: str
     type: str  # speedtest | retransmission | wan | voip | traceroute | health
     label: str
+    # Name der messenden Probe, None = dieses Gerät
+    device: str | None = None
     target: str | None
     enabled: bool
     interval_seconds: int
@@ -748,6 +983,7 @@ class SchedulerJobOut(BaseModel):
 
 class SchedulerStatusOut(BaseModel):
     enabled: bool
+    managed_by: str | None = None
     jobs: list[SchedulerJobOut]
 
 

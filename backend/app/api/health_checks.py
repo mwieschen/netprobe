@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import client_ip, get_current_user, require_admin
+from app.api.devices import device_ids, ensure_own, run_remote
 from app.api.timerange import resolve_range, thinned_rows
 from app.db.session import get_db, session_scope
 from app.models.health_check import HealthCheckResult, HealthProbe
@@ -51,6 +52,8 @@ def _probe_to_out(db: Session, probe: HealthProbe) -> HealthProbeOut:
     ).scalar_one_or_none()
     return HealthProbeOut(
         id=probe.id,
+        device_id=probe.device_id,
+        master_id=probe.master_id,
         name=probe.name,
         check_type=probe.check_type,
         target=probe.target,
@@ -91,18 +94,21 @@ def create_probe(
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ) -> HealthProbeOut:
-    probe = HealthProbe(
-        name=payload.name, check_type=payload.check_type, target=payload.target,
-        params_json=json.dumps(payload.params), enabled=payload.enabled,
-        interval_s=payload.interval_s,
-    )
-    db.add(probe)
+    probes = [
+        HealthProbe(
+            name=payload.name, check_type=payload.check_type, target=payload.target,
+            params_json=json.dumps(payload.params), enabled=payload.enabled,
+            interval_s=payload.interval_s, device_id=d,
+        )
+        for d in device_ids(db, payload.devices)
+    ]
+    db.add_all(probes)
     audit.record(db, "health_probe_create", user_id=user.id, username=user.username,
                  detail=f"{payload.check_type}:{payload.name}", ip=client_ip(request))
     db.commit()
-    db.refresh(probe)
+    db.refresh(probes[0])
     scheduler_service.sync_health_jobs()
-    return _probe_to_out(db, probe)
+    return _probe_to_out(db, probes[0])
 
 
 @router.patch("/{probe_id}", response_model=HealthProbeOut)
@@ -115,6 +121,7 @@ def update_probe(
     probe = db.get(HealthProbe, probe_id)
     if probe is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Probe nicht gefunden")
+    ensure_own(probe)
     data = payload.model_dump(exclude_unset=True)
     if "params" in data and data["params"] is not None:
         probe.params_json = json.dumps(data.pop("params"))
@@ -138,6 +145,7 @@ def delete_probe(
     probe = db.get(HealthProbe, probe_id)
     if probe is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Probe nicht gefunden")
+    ensure_own(probe)
     db.delete(probe)
     audit.record(db, "health_probe_delete", user_id=user.id, username=user.username, detail=str(probe_id))
     db.commit()
@@ -155,7 +163,15 @@ async def run_probe_now(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Probe nicht gefunden")
 
     audit.record(db, "health_probe_run", user_id=user.id, username=user.username, detail=str(probe_id))
+    device_id = probe.device_id
     db.commit()
+    if device_id is not None:
+        await run_remote(device_id, "health", probe_id)
+        db.rollback()
+        latest = _probe_to_out(db, probe).last_result
+        if latest is None:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Die Probe hat kein Ergebnis geliefert")
+        return latest
 
     def _job() -> int:
         with session_scope() as s:

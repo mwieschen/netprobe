@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import client_ip, get_current_user, require_admin
+from app.api.devices import device_ids, ensure_own
 from app.api.timerange import apply_range, resolve_range
 from app.db.session import get_db
 from app.models.ping import PingAggregate, PingJob, PingSample
@@ -32,14 +33,16 @@ def create_job(
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ) -> PingJob:
-    job = PingJob(name=payload.name, host=payload.host, interval_s=payload.interval_s, status="running")
-    db.add(job)
+    data = payload.model_dump(exclude={"devices"})
+    jobs = [PingJob(**data, status="running", device_id=d) for d in device_ids(db, payload.devices)]
+    db.add_all(jobs)
     audit.record(db, "ping_job_create", user_id=user.id, username=user.username,
                  detail=payload.name, ip=client_ip(request))
     db.commit()
-    db.refresh(job)
-    ping_manager.start(job)
-    return job
+    for job in jobs:
+        db.refresh(job)
+        ping_manager.start(job)
+    return jobs[0]
 
 
 @router.post("/jobs/{job_id}/{action}", response_model=PingJobOut)
@@ -52,6 +55,7 @@ def control_job(
     job = db.get(PingJob, job_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Job nicht gefunden")
+    ensure_own(job)
     if action == "start":
         job.status = "running"
         db.commit()
@@ -77,6 +81,7 @@ def delete_job(
     job = db.get(PingJob, job_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Job nicht gefunden")
+    ensure_own(job)
     ping_manager.stop(job_id)
     db.delete(job)
     audit.record(db, "ping_job_delete", user_id=user.id, username=user.username, detail=str(job_id))

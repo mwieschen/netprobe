@@ -11,29 +11,32 @@ from __future__ import annotations
 
 import argparse
 
-from app.core.config import settings
 from app.db.session import session_scope
 from app.models.health_check import HealthProbe
 from app.models.traceroute import TracerouteTarget
 from app.models.voip import VoipServer
 from app.models.wan import WanTarget
-from app.services import kvstore
+from app.services import kvstore, runtime_settings
 
 
 def scheduler_status(args: argparse.Namespace) -> None:
     with session_scope() as db:
-        enabled = kvstore.get_value(db, "scheduler_enabled", settings.scheduler_enabled)
-        sp_enabled = kvstore.get_value(db, "speedtest_enabled", settings.speedtest_enabled)
-        sp_interval = kvstore.get_value(db, "speedtest_interval_min", settings.speedtest_interval_min)
-        rt_enabled = kvstore.get_value(db, "retrans_enabled", settings.retrans_enabled)
-        rt_interval = kvstore.get_value(
-            db, "retrans_scheduled_interval_min", settings.retrans_scheduled_interval_min
-        )
-        wan_n = db.query(WanTarget).filter(WanTarget.enabled.is_(True)).count()
-        voip_n = db.query(VoipServer).filter(VoipServer.enabled.is_(True)).count()
-        tr_n = db.query(TracerouteTarget).filter(TracerouteTarget.enabled.is_(True)).count()
-        hc_n = db.query(HealthProbe).filter(HealthProbe.enabled.is_(True)).count()
+        master = runtime_settings.managed_by(db)
+        values = runtime_settings.values(db)
+        enabled = values["scheduler_enabled"]
+        sp_enabled, sp_interval = values["speedtest_enabled"], values["speedtest_interval_min"]
+        rt_enabled, rt_interval = values["retrans_enabled"], values["retrans_scheduled_interval_min"]
 
+        def count(model) -> int:
+            return db.query(model).filter(model.enabled.is_(True), model.device_id.is_(None)).count()
+
+        wan_n = count(WanTarget)
+        voip_n = count(VoipServer)
+        tr_n = count(TracerouteTarget)
+        hc_n = count(HealthProbe)
+
+    if master:
+        print(f"Einstellungen gibt der Master {master} vor.")
     print(f"Automatisierung: {'aktiv' if enabled else 'pausiert'}")
     print(f"  Speedtest:               {'an' if sp_enabled else 'aus'}, alle {sp_interval} min")
     rt_on = rt_enabled and rt_interval > 0
@@ -44,9 +47,16 @@ def scheduler_status(args: argparse.Namespace) -> None:
     print(f"  Health-Probes aktiv:     {hc_n}")
 
 
-def scheduler_enable(args: argparse.Namespace) -> None:
+def _set_enabled(enabled: bool) -> None:
     with session_scope() as db:
-        kvstore.set_value(db, "scheduler_enabled", True)
+        master = runtime_settings.managed_by(db)
+        if master:
+            raise SystemExit(f"Diese Einstellung gibt der Master {master} vor – bitte dort ändern.")
+        kvstore.set_value(db, "scheduler_enabled", enabled)
+
+
+def scheduler_enable(args: argparse.Namespace) -> None:
+    _set_enabled(True)
     print(
         "Automatisierung aktiviert. Wirkt sofort, falls über die API/UI desselben laufenden "
         "Prozesses umgeschaltet; ansonsten nach dem nächsten Neustart."
@@ -54,8 +64,7 @@ def scheduler_enable(args: argparse.Namespace) -> None:
 
 
 def scheduler_disable(args: argparse.Namespace) -> None:
-    with session_scope() as db:
-        kvstore.set_value(db, "scheduler_enabled", False)
+    _set_enabled(False)
     print(
         "Automatisierung pausiert. Wirkt sofort, falls über die API/UI desselben laufenden "
         "Prozesses umgeschaltet; ansonsten nach dem nächsten Neustart."

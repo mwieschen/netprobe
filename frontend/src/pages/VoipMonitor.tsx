@@ -10,6 +10,7 @@ import {
 import { useAuth } from "../auth";
 import TimeSeriesChart from "../components/Chart";
 import TimeRangePicker, { chartWindowProps, inWindow, loadQuery, TimeWindow } from "../components/TimeRange";
+import { DeviceCell, DeviceChoice, DevicePicker, DeviceSelect, matchesDevice, useDevices, useVisibleSelection, withDevice } from "../components/Devices";
 import { Badge, ErrorBox, Modal } from "../components/common";
 import { fmtDateTime, fmtNum } from "../util";
 
@@ -29,6 +30,8 @@ function triState(v: boolean | null): string {
 
 export default function VoipMonitorPage() {
   const { isAdmin } = useAuth();
+  const probes = useDevices();
+  const [device, setDevice] = useState<DeviceChoice>("all");
   const [servers, setServers] = useState<VoipServer[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [history, setHistory] = useState<VoipTest[]>([]);
@@ -37,6 +40,7 @@ export default function VoipMonitorPage() {
   const [testFor, setTestFor] = useState<VoipServer | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
+  useVisibleSelection(device, servers, selected, setSelected);
 
   function loadServers() {
     api.get<VoipServer[]>("/api/voip/servers").then((s) => {
@@ -85,6 +89,7 @@ export default function VoipMonitorPage() {
     }
   }
 
+  const showDevice = probes.length > 0 || servers.some((x) => x.master_id);
   const chartWin = chartWindowProps(win, setWin, selected);
   const ordered = [...history].reverse();
   const okOnly = ordered.filter((t) => t.sip_response_ms !== null || t.tls_handshake_ms !== null);
@@ -99,11 +104,14 @@ export default function VoipMonitorPage() {
     <div>
       <div className="topbar">
         <h1>VoIP / 3CX</h1>
-        {isAdmin && (
-          <button className="primary" onClick={() => setShowAdd(true)}>
-            3CX-Server hinzufügen
-          </button>
-        )}
+        <div className="row">
+          <DeviceSelect probes={probes} value={device} onChange={setDevice} />
+          {isAdmin && (
+            <button className="primary" onClick={() => setShowAdd(true)}>
+              3CX-Server hinzufügen
+            </button>
+          )}
+        </div>
       </div>
       <ErrorBox error={error} />
 
@@ -120,6 +128,7 @@ export default function VoipMonitorPage() {
             <thead>
               <tr>
                 <th>Name</th>
+                {showDevice && <th>Gerät</th>}
                 <th>Host</th>
                 <th className="num">SIP</th>
                 <th className="num">SIP-TLS</th>
@@ -129,13 +138,14 @@ export default function VoipMonitorPage() {
               </tr>
             </thead>
             <tbody>
-              {servers.map((s) => (
+              {servers.filter((s) => matchesDevice(device, s)).map((s) => (
                 <tr
                   key={s.id}
                   style={{ cursor: "pointer", background: selected === s.id ? "var(--bg)" : undefined }}
                   onClick={() => setSelected(s.id)}
                 >
                   <td>{s.name}</td>
+                  {showDevice && <td><DeviceCell row={s} probes={probes} /></td>}
                   <td>{s.host}</td>
                   <td className="num">
                     {s.sip_port}/{s.sip_transport}
@@ -151,21 +161,25 @@ export default function VoipMonitorPage() {
                   <td className="num" onClick={(e) => e.stopPropagation()}>
                     {isAdmin && (
                       <div className="row" style={{ justifyContent: "flex-end" }}>
-                        <button disabled={busy === s.id} onClick={() => setTestFor(s)}>
+                        <button disabled={busy === s.id} onClick={() => (s.device_id ? runTest(s, {}) : setTestFor(s))}>
                           {busy === s.id ? "läuft…" : "Jetzt testen"}
                         </button>
-                        <button
-                          onClick={() =>
-                            api
-                              .patch(`/api/voip/servers/${s.id}`, { enabled: !s.enabled })
-                              .then(loadServers)
-                          }
-                        >
-                          {s.enabled ? "Deaktivieren" : "Aktivieren"}
-                        </button>
-                        <button className="danger" onClick={() => remove(s.id)}>
-                          Löschen
-                        </button>
+                        {!s.master_id && (
+                          <>
+                            <button
+                              onClick={() =>
+                                api
+                                  .patch(`/api/voip/servers/${s.id}`, { enabled: !s.enabled })
+                                  .then(loadServers)
+                              }
+                            >
+                              {s.enabled ? "Deaktivieren" : "Aktivieren"}
+                            </button>
+                            <button className="danger" onClick={() => remove(s.id)}>
+                              Löschen
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
                   </td>
@@ -173,7 +187,7 @@ export default function VoipMonitorPage() {
               ))}
               {!servers.length && (
                 <tr>
-                  <td colSpan={7} className="muted">
+                  <td colSpan={8} className="muted">
                     Kein 3CX-Server konfiguriert. Host = FQDN/IP der Anlage, z. B.
                     pbx.kunde.example.
                   </td>
@@ -187,7 +201,7 @@ export default function VoipMonitorPage() {
       {selectedServer && (
         <>
           <div className="topbar">
-            <h2>Verlauf: {selectedServer.name}</h2>
+            <h2>Verlauf: {withDevice(probes, selectedServer.name, selectedServer.device_id)}</h2>
             <TimeRangePicker value={win} onChange={setWin} presets={PRESETS} />
           </div>
 
@@ -577,6 +591,7 @@ function ServerModal({
     sip_transport: "udp",
     check_registration: false,
     interval_s: 300,
+    devices: [0],
   });
 
   async function save() {
@@ -657,7 +672,8 @@ function ServerModal({
           Registrierungstest anbieten (SIP-Zugangsdaten pro Lauf, nicht gespeichert)
         </label>
       </div>
-      <button className="primary" onClick={save} disabled={!form.name || !form.host}>
+      <DevicePicker value={form.devices} onChange={(devices) => setForm({ ...form, devices })} />
+      <button className="primary" onClick={save} disabled={!form.name || !form.host || !form.devices.length}>
         Speichern
       </button>
     </Modal>

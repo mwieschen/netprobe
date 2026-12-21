@@ -15,6 +15,17 @@ export function Badge({ ok, label }: { ok: boolean | null; label?: string }) {
   return <span className={`badge ${ok ? "ok" : "err"}`}>{label ?? (ok ? "OK" : "Fehler")}</span>;
 }
 
+/** Hinweis auf einer Probe: Diese Einstellungen gibt der Master vor. */
+export function ManagedNote({ master }: { master: string | null }) {
+  if (!master) return null;
+  return (
+    <div className="warn-box" style={{ marginBottom: 16 }}>
+      Dieses Gerät ist eine Probe. Die Einstellungen gibt der Master{" "}
+      <a href={`https://${master}/settings`} target="_blank" rel="noreferrer">{master}</a> vor – bitte dort ändern.
+    </div>
+  );
+}
+
 export function ErrorBox({ error }: { error: string | null }) {
   if (!error) return null;
   return <div className="error-box">{error}</div>;

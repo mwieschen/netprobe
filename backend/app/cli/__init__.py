@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 
-from app.cli import admin, diagnostics, health, retransmission, scheduler, traceroute, voip
+from app.cli import admin, diagnostics, health, probe, retransmission, scheduler, traceroute, voip
 
 
 def main() -> None:
@@ -124,6 +124,9 @@ def main() -> None:
     p_dpd = sub.add_parser("diagnostics-preset-delete", help="Preset löschen")
     p_dpd.add_argument("--id", type=int, required=True)
 
+    p_pj = sub.add_parser("probe-join", help="Dieses Gerät als Probe mit einem Master koppeln")
+    p_pj.add_argument("--code", help="Kopplungscode des Masters (besser per NETPROBE_PROBE_CODE)")
+
     args = parser.parse_args()
     if args.command == "init-db":
         admin.init_db()
@@ -167,6 +170,8 @@ def main() -> None:
         diagnostics.diagnostics_preset_list(args)
     elif args.command == "diagnostics-preset-delete":
         diagnostics.diagnostics_preset_delete(args)
+    elif args.command == "probe-join":
+        probe.probe_join(args)
 
 
 if __name__ == "__main__":

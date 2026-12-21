@@ -145,6 +145,21 @@ def parse_fping_output(stderr: str, sent: int) -> RttStats:
     return compute_rtt_stats(rtts, sent)
 
 
+def parse_fping_series(stderr: str, sent: int) -> list[float | None]:
+    """Einzelwerte der ``fping -C``-Ausgabe in Sendereihenfolge; ``None`` = keine Antwort.
+    Fehlende Werte am Ende (Abbruch) zählen als verloren, Fehlermeldungen werden übersprungen."""
+    for line in stderr.splitlines():
+        m = _FPING_LINE.match(line.strip())
+        if not m:
+            continue
+        try:
+            vals = [None if tok == "-" else float(tok) for tok in m.group(1).split()]
+        except ValueError:
+            continue
+        return (vals + [None] * sent)[:sent]
+    return [None] * sent
+
+
 # ping (iputils) Zeilen: "64 bytes from 1.1.1.1: icmp_seq=1 ttl=59 time=12.3 ms"
 _PING_TIME = re.compile(r"time[=<]\s*([\d.]+)\s*ms")
 
@@ -153,6 +168,19 @@ def parse_ping_output(stdout: str, sent: int) -> RttStats:
     """Parst die Standardausgabe von ``ping`` (iputils)."""
     rtts = [float(m.group(1)) for m in _PING_TIME.finditer(stdout)]
     return compute_rtt_stats(rtts, sent)
+
+
+_PING_SEQ_TIME = re.compile(r"icmp_seq=(\d+)\b.*?time[=<]\s*([\d.]+)\s*ms")
+
+
+def parse_ping_series(stdout: str, sent: int) -> list[float | None]:
+    """Einzelwerte der ``ping``-Ausgabe (iputils), über ``icmp_seq`` einsortiert."""
+    out: list[float | None] = [None] * sent
+    for m in _PING_SEQ_TIME.finditer(stdout):
+        i = int(m.group(1)) - 1
+        if 0 <= i < sent:
+            out[i] = float(m.group(2))
+    return out
 
 
 def parse_ping_single(stdout: str) -> float | None:

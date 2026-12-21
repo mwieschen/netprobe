@@ -22,6 +22,10 @@ class TracerouteTarget(Base):
     __tablename__ = "traceroute_targets"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # Messendes Gerät: None = dieses hier, sonst die Probe (RemoteProbe.id), siehe services/device_sync
+    device_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Nur auf einer Probe: ID dieses Ziels beim Master, der es vorgibt
+    master_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     host: Mapped[str] = mapped_column(String(255), nullable=False)
     # "icmp" | "udp" | "tcp"
@@ -39,6 +43,8 @@ class Traceroute(Base):
     __tablename__ = "traceroutes"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # Messendes Gerät: None = dieses hier, sonst die Probe (RemoteProbe.id), siehe services/device_sync
+    device_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ts: Mapped[datetime] = utc_column(default=utcnow, index=True, nullable=False)
     # Lose Referenz (kein FK): überlebt das Löschen des Ziels.
     target_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)

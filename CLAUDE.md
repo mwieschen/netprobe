@@ -52,7 +52,10 @@ override. Mode = fresh install if `/opt/netprobe/venv` is missing, else smart up
 installed), `python_deps_changed()`, `frontend_code_changed()` (dist md5 for release packages,
 source md5 vs. `.install-state/frontend-src.md5` for checkouts), `systemd_unit_changed()`,
 `migrations_pending()` (`alembic current` vs. `heads`). Nothing changed → `self_heal()` only, no
-restart. Otherwise `backup_current_installation()` (snapshot: DB `.backup` + `/opt/netprobe` sans
+restart. `ensure_pdf_support()` runs on every install/update (also the no-change path): pip-installs WeasyPrint
+into the venv if missing and renders a mini report as the service user (`PDF_STATUS` in the summary) — never
+fatal; `OPTIONAL_APT_PACKAGES` (fonts, harfbuzz-subset) are installed one by one, failures only warn.
+`scripts/backup.sh`/`restore.sh` also save/restore `reports_dir` (`netprobe_<ts>_reports.tar.gz`). Otherwise `backup_current_installation()` (snapshot: DB `.backup` + `/opt/netprobe` sans
 venv + config, under `/var/lib/netprobe/backups/snapshot_*`) → apply → migrate + verify → start →
 smoke test; while `UPDATE_IN_PROGRESS=1` any failure triggers `on_exit()` → `restore_snapshot()`.
 Flags: `--rebuild-frontend`, `--run-migrations`, `--backup-only`, `--rollback[=DIR]`,
@@ -181,6 +184,28 @@ sets `sampled` / `packet_count` (true count via `capinfos`).
   via **WeasyPrint** (lazy import; not a pyproject dep — the installer `pip install`s it into
   the venv, code degrades to HTML-only if missing). Files served by `download_report` are
   path-derived from the id, HTML inline / PDF attachment.
+- Kundenbericht (`Report.kind == "custom"`, page `Reports.tsx`, nav „Berichte“) — freely composed
+  customer report: per source (`"<type>:<id>"`, e.g. `wan:3`, `wachtl:<probe>:<check>`, `iperf:tcp|host`)
+  the user picks Kennzahlen, chart metrics, Ausfallliste, Messwert-Tabelle, comment; plus
+  Vergleichsdiagramme that overlay several series **of the same unit** (combined chart, then each series
+  alone in the same color — one color per source across the whole report). Split into three modules:
+  `report_spec.py` (pure: `TYPES` catalog of metrics/fields, `compute_stats`, `detect_outages`,
+  `build_table`, `evaluate`/`overall` using the existing `report_*`/`retrans_*`/`diagnostics_ping_latency_warn_ms`
+  thresholds), `report_charts.py` (pure server-side **SVG** charts — no JS, so HTML, browser print and
+  WeasyPrint PDF look identical; min/max band so verdichtete spikes/outages stay visible; `%` axes capped
+  at 100), `customer_report.py` (DB collectors per type → `build_snapshot`, `generate`, `verify`) and the
+  pure renderer `customer_report_html.py`. Flow like Routing-Analyzer: `POST /api/reports/custom/preview`
+  (watermark „ENTWURF“, nothing stored) → `POST /api/reports/custom` (`report_no` `NP-<year>-<id>`,
+  canonical-JSON snapshot in `data_json`, its SHA-256 printed in the report footer, `html_sha256` of the
+  file) → `GET /api/reports/<id>/verify` (Kontrolle: both hashes recomputed). `config_json` keeps the
+  selection („Als Vorlage“). Letterhead (company/address/tester) in KV `report_profile`
+  (`/api/reports/custom/profile`). `GET /api/reports/custom/catalog` lists sources with counts in range.
+  Bewertungsprofile (`report_spec.PROFILES`: lan/wlan/wan/custom) apply to `PROFILE_TYPES` (ping/wan/wachtl/voip):
+  block param `profile` (empty = `auto_profile()` from the first IP in the source's `detail`, fixed RFC1918/
+  link-local/ULA list mirrored in `Reports.tsx` `autoProfile`) → `profile_thresholds()` → per-source `th` in the
+  snapshot, used by `evaluate`, chart threshold lines and the method section. Params are whitelisted by
+  `customer_report._clean_params`.
+  See `docs/kundenbericht.md`.
 - `app/api/voip.py` (`/api/voip`) + `app/models/voip.py` — `voip_service.run_test()` checks
   3CX/SIP reachability with **stdlib only** (`socket`/`ssl`): SIP `OPTIONS` ping (UDP+TCP),
   SIP-over-TLS handshake timing + cert expiry, WebRTC/HTTPS TCP ports, ICMP quality (reuses
@@ -282,6 +307,42 @@ sets `sampled` / `packet_count` (true count via `capinfos`).
   `Report.data_json`) — sub-test results stay queryable in their own tables/pages. CLI:
   `diagnostics-run` (`--target`, `--tests`), `diagnostics-preset-add`/`-list`/`-delete`. See
   `docs/diagnostics.md`.
+- Fehlersuche (`app/api/faultfinder.py`, `/api/faultfinder`, page `FaultFinder.tsx`, model `FaultRun`) — ad-hoc fault
+  isolation on site. `fault_service.py` measures all segments simultaneously (own link, LAN/switches, router, provider,
+  internet references, DNS, VPN, services; L2 capture, load phase with speedtest) in one background thread
+  (`_run_lock`, 409 `FaultBusy`; interrupted runs closed in the lifespan) and adds stored tests via the
+  `customer_report` collectors. `fault_analysis.py` is pure: `diagnose(data)` blames a segment only if the problem is
+  also visible *behind* it, everything downstream is "Folge"; evidence combines as `1-Π(1-p)`, history alone is capped
+  (`_HISTORY_CAP`) and ranks below current findings; `attribute_outages()` merges simultaneous outages into one with a
+  common origin (outage spans are excluded from the per-source rating so they don't count twice). Missing data must
+  surface as `nodata`/`gaps`, never as "ok". `snmp_client.py` is a stdlib SNMPv2c GETBULK reader (read-only); the
+  community is never stored, logged or returned. Report: `Report.kind == "fault"` through
+  `customer_report.finalize()` (number, snapshot, hashes, `/verify`). See `docs/fehlersuche.md`.
+- Probes (`docs/probes.md`) — other full netprobe installs measuring for a master during a Fehlersuche. Not to be
+  confused with Wachtl probes: model `RemoteProbe`, admin API `/api/remote-probes`, probe API `/api/remote/v1`
+  (`app/api/remote_probes.py`), page `Probes.tsx`. The probe always connects outwards: `probe_agent.py` (thread
+  started in the lifespan, idle unless KV `probe_link` is set) polls every 3 s through `probe_link.request()` — CA
+  checks are off on purpose, the SPKI pin from the pairing code is compared before anything is sent; keep that order.
+  `probe_hub.py` keeps jobs in memory only; job/result models live in `probe_link.JOBS` and are validated on both
+  sides (a throughput job has no host: always the probe's own master). `fault_service.collect` starts all devices at a
+  common time (relative delay, no clock sync), then runs iperf3 per probe sequentially
+  (`iperf3_server.temporary()`). `fault_probes.py` (pure, imported lazily by `diagnose`) compares the vantage points:
+  a healthy probe on the same gateway exonerates router/line. Settings are distributed master → probe:
+  `runtime_settings.py` is the single source for the effective value (master overlay KV `managed_settings` → own KV →
+  env; read via `values()`, never `kvstore` directly; `scheduler_service.reload_settings()` after a change). `/poll`
+  carries `settings_rev`, the master answers with `settings` if it differs (`probe_hub.settings_for`; speedtest/
+  retransmission on/off per device from `RemoteProbe.speedtest_enabled/retrans_enabled`). To distribute a new setting add it to `ManagedSettings` — never secrets, paths,
+  interfaces or retention. A managed probe rejects local changes (409 `ensure_unmanaged`). CLI `probe-join`, `install.sh --probe=CODE`.
+- Targets per device (`device_sync.py`, helpers `app/api/devices.py`) — one configuration at the master, measured by any
+  device. One target row per device: `device_id` (null = this device, else `RemoteProbe.id`; plain int, no FK) on the five
+  target tables and on `traceroutes`/`speedtest_results`/`retransmission_tests`; on a probe the copy carries `master_id`
+  (read-only there, `ensure_own` → 409). `/poll` syncs targets by revision like settings, the probe measures with the normal
+  services and uploads via `/cursors` + `/results` (cursor = max `ts` per target at the master, so outages are filled and
+  duplicates dropped). Results land in the normal tables, hence: **anything that schedules must filter `device_id IS NULL`,
+  and anything that means "this box" (latest speedtest, fault finder, summaries) too**; anything that lists shows the device
+  name. New target types go into `KINDS`; transfer models are generated from the table columns. `matrix()` groups rows with
+  identical config (page `Probes.tsx`, `components/Devices.tsx`). Late pings: `aggregate_ping_samples` keeps the bucket
+  of a remote job's last sample open.
 - Wachtl clients — netprobe is the central server for **unmodified** Wachtl Windows probes
   ([fkroczak/Wachtl](https://github.com/fkroczak/Wachtl); we do not change that code).
   `app/api/wachtl_probe.py` re-implements Wachtl's probe API v1 (`/api/probe/v1`: enroll, config with

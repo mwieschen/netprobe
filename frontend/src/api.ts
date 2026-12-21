@@ -42,6 +42,7 @@ export interface User {
 
 export interface Speedtest {
   id: number;
+  device_id: number | null;
   ts: string;
   ok: boolean;
   download_mbps: number | null;
@@ -57,6 +58,8 @@ export interface Speedtest {
 
 export interface WanTarget {
   id: number;
+  device_id: number | null;
+  master_id: number | null;
   name: string;
   host: string;
   interval_s: number;
@@ -82,6 +85,8 @@ export interface WanResult {
 
 export interface PingJob {
   id: number;
+  device_id: number | null;
+  master_id: number | null;
   name: string;
   host: string;
   interval_s: number;
@@ -389,6 +394,8 @@ export interface CaptureInterface {
 
 export interface VoipServer {
   id: number;
+  device_id: number | null;
+  master_id: number | null;
   name: string;
   host: string;
   sip_port: number;
@@ -404,6 +411,8 @@ export interface VoipServer {
 
 export interface TracerouteTarget {
   id: number;
+  device_id: number | null;
+  master_id: number | null;
   name: string;
   host: string;
   mode: "icmp" | "udp" | "tcp";
@@ -436,6 +445,7 @@ export interface TracerouteHop {
 
 export interface Traceroute {
   id: number;
+  device_id: number | null;
   ts: string;
   target_id: number | null;
   target: string;
@@ -488,6 +498,8 @@ export interface HealthCheckResult {
 
 export interface HealthProbe {
   id: number;
+  device_id: number | null;
+  master_id: number | null;
   name: string;
   check_type: HealthCheckType;
   target: string;
@@ -527,6 +539,93 @@ export interface Report {
   pdf_url: string | null;
   key_metrics: KeyMetric[];
   interpretations: Interpretation[];
+  kind: "capture" | "custom" | "fault";
+  report_no: string | null;
+  sha256: string | null;
+  period_start: string | null;
+  period_end: string | null;
+  verdict: { level: "ok" | "warn" | "fail"; text: string } | null;
+  config: CustomReportConfig | null;
+}
+
+// --- Kundenbericht ---
+export interface ReportTypeMetric { key: string; label: string; unit: string }
+export interface ReportTypeField { key: string; label: string; default: boolean }
+export interface ReportTypeSpec {
+  type: string;
+  label: string;
+  metrics: ReportTypeMetric[];
+  fields: ReportTypeField[];
+  default_charts: string[];
+  params: { key: string; label: string }[];
+  profiles: boolean;
+}
+export interface ReportProfileSpec {
+  key: string;
+  label: string;
+  latency_warn_ms?: number;
+  latency_crit_ms?: number;
+  jitter_warn_ms?: number;
+  loss_warn_pct?: number;
+  loss_crit_pct?: number;
+}
+export interface ReportSourceItem { id: string; name: string; detail: string; count: number }
+export interface ReportCatalog {
+  types: ReportTypeSpec[];
+  profiles: ReportProfileSpec[];
+  sources: { type: string; label: string; items: ReportSourceItem[] }[];
+}
+export interface CustomReportBlock {
+  type: string;
+  id: string;
+  fields: string[];
+  charts: string[];
+  table: boolean;
+  outages: boolean;
+  findings: boolean;
+  hops: boolean;
+  comment: string;
+  params: Record<string, number | string | null>;
+}
+export interface CustomReportOverlay {
+  title: string;
+  individual: boolean;
+  series: { type: string; id: string; metric: string }[];
+}
+export interface CustomReportConfig {
+  title: string;
+  customer: string;
+  location: string;
+  reference: string;
+  tester: string;
+  conclusion: string;
+  notes: string;
+  start: string;
+  end: string;
+  blocks: CustomReportBlock[];
+  overlays: CustomReportOverlay[];
+  show_summary: boolean;
+  show_findings: boolean;
+  show_method: boolean;
+  show_signature: boolean;
+}
+export interface CustomReportPreview {
+  html: string;
+  verdict: { level: "ok" | "warn" | "fail"; text: string };
+  findings: number;
+}
+export interface ReportProfile { company: string; company_address: string; tester: string; footer_note: string }
+export interface ReportVerify {
+  report_id: number;
+  report_no: string | null;
+  sha256: string | null;
+  computed_sha256: string;
+  data_ok: boolean;
+  html_sha256: string | null;
+  computed_html_sha256: string | null;
+  html_ok: boolean;
+  pdf_present: boolean;
+  ok: boolean;
 }
 
 export interface ReportPreview {
@@ -578,6 +677,7 @@ export interface RetransTimelinePoint {
 
 export interface RetransTest {
   id: number;
+  device_id: number | null;
   ts: string;
   source: "manual" | "scheduled";
   interface: string;
@@ -636,6 +736,152 @@ export interface RetransCorrelation {
   wan_failures: { target_id: number; ts: string; error: string | null }[];
   speedtests: { ts: string; ok: boolean; download_mbps: number | null; upload_mbps: number | null }[];
   correlated: boolean;
+}
+
+// --- Fehlersuche ---
+export type FaultRole = "switch" | "lan" | "wlan" | "vpn" | "vpn_peer" | "service";
+export type FaultStatus = "ok" | "warn" | "fail" | "info" | "nodata";
+
+export interface FaultTarget {
+  role: FaultRole;
+  name: string;
+  host: string;
+  port: number | null;
+  community?: string;
+}
+
+export interface FaultConfig {
+  targets: FaultTarget[];
+  interface: string;
+  duration_s: number;
+  speedtest: boolean;
+  expected_down: number | null;
+  expected_up: number | null;
+  history_hours: number;
+  /** Mitmessende Probes; null = alle verbundenen */
+  probe_ids: number[] | null;
+  throughput: boolean;
+}
+
+export interface RemoteProbe {
+  id: number;
+  name: string;
+  location: string;
+  kind: "lan" | "remote";
+  status: "pending" | "active";
+  online: boolean;
+  last_seen: string | null;
+  last_ip: string | null;
+  hostname: string;
+  version: string;
+  code_expires: string | null;
+  settings_state: "current" | "pending" | "unsupported" | null;
+  speedtest_enabled: boolean;
+  retrans_enabled: boolean;
+}
+
+/** Ein Ziel mit seinen Geräten (Schlüssel: 0 = dieses Gerät, sonst Probe-ID). */
+export interface DeviceMatrixRow {
+  kind: "speedtest" | "retransmission" | "ping" | "wan" | "voip" | "traceroute" | "health";
+  name: string;
+  target: string;
+  interval_s: number;
+  devices: Record<string, { id: number | null; enabled: boolean }>;
+}
+
+export interface RemoteProbeCode {
+  probe: RemoteProbe;
+  code: string;
+}
+
+export interface ProbeLink {
+  linked: boolean;
+  master?: string;
+  name?: string;
+  since?: string;
+  connected?: boolean;
+  busy?: boolean;
+  error?: string | null;
+  managed?: boolean;
+}
+
+export interface FaultProbe {
+  id: number;
+  name: string;
+  location: string;
+  kind: "lan" | "remote";
+  error: string | null;
+  targets?: { key: string; role: string; name: string; host: string; idle: FaultPing }[];
+  throughput?: { to_master?: number | null; from_master?: number | null; error: string | null };
+  speed?: { down: number | null; up: number | null };
+}
+
+export interface FaultRunSummary {
+  id: number;
+  ts: string;
+  finished_at: string | null;
+  status: "running" | "done" | "error";
+  phase: string;
+  progress: number;
+  level: "ok" | "warn" | "fail" | null;
+  headline: string | null;
+  error: string | null;
+}
+
+export interface FaultSuspect {
+  cause: string;
+  segment: string;
+  segment_label: string;
+  title: string;
+  confidence: string;
+  level: "fail" | "warn" | "info";
+  current: boolean;
+  evidence: { text: string; when: "now" | "history"; strong: boolean }[];
+  actions: string[];
+}
+
+export interface FaultPing {
+  sent: number;
+  loss_pct: number | null;
+  avg: number | null;
+  max: number | null;
+  jitter: number | null;
+}
+
+export interface FaultRun extends FaultRunSummary {
+  results: {
+    data: {
+      targets: {
+        id: number;
+        role: string;
+        name: string;
+        host: string;
+        port?: number | null;
+        idle: FaultPing | null;
+        load?: FaultPing;
+        tcp?: { ok: number; failed: number } | null;
+        mtu?: { ok: boolean; path_mtu: number | null };
+      }[];
+      speed: { down: number; up: number } | null;
+      probes?: FaultProbe[];
+      history: {
+        items?: {
+          segment: string; type_label: string; name: string; detail: string; severity: "ok" | "warning" | "critical";
+          text: string; count: number; outages: number;
+        }[];
+      };
+    };
+    verdict: {
+      level: "ok" | "warn" | "fail";
+      headline: string;
+      suspects: FaultSuspect[];
+      segments: { key: string; label: string; status: FaultStatus; text: string }[];
+      cleared: { segment: string; text: string }[];
+      notes: { segment: string; text: string }[];
+      gaps: string[];
+      targets: { id: number; level: number | null; text: string; blocked: boolean }[];
+    };
+  } | null;
 }
 
 // --- Network Diagnostics ---
@@ -756,6 +1002,7 @@ export interface SchedulerJob {
   id: string;
   type: "speedtest" | "retransmission" | "wan" | "voip" | "traceroute" | "health";
   label: string;
+  device: string | null;
   target: string | null;
   enabled: boolean;
   interval_seconds: number;
@@ -768,6 +1015,7 @@ export interface SchedulerJob {
 
 export interface SchedulerStatus {
   enabled: boolean;
+  managed_by: string | null;
   jobs: SchedulerJob[];
 }
 

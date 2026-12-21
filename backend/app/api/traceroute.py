@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import client_ip, get_current_user, require_admin
+from app.api.devices import device_ids, ensure_own, run_remote
 from app.core.timeutils import utcnow
 from app.db.session import get_db, session_scope
 from app.models.traceroute import Traceroute, TracerouteTarget
@@ -43,14 +44,15 @@ def create_target(
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ) -> TracerouteTarget:
-    target = TracerouteTarget(**payload.model_dump())
-    db.add(target)
+    data = payload.model_dump(exclude={"devices"})
+    targets = [TracerouteTarget(**data, device_id=d) for d in device_ids(db, payload.devices)]
+    db.add_all(targets)
     audit.record(db, "traceroute_target_create", user_id=user.id, username=user.username,
                  detail=payload.name, ip=client_ip(request))
     db.commit()
-    db.refresh(target)
+    db.refresh(targets[0])
     scheduler_service.sync_traceroute_jobs()
-    return target
+    return targets[0]
 
 
 @router.patch("/targets/{target_id}", response_model=TracerouteTargetOut)
@@ -63,6 +65,7 @@ def update_target(
     target = db.get(TracerouteTarget, target_id)
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Ziel nicht gefunden")
+    ensure_own(target)
     for k, v in payload.model_dump(exclude_unset=True).items():
         setattr(target, k, v)
     audit.record(db, "traceroute_target_update", user_id=user.id, username=user.username,
@@ -82,6 +85,7 @@ def delete_target(
     target = db.get(TracerouteTarget, target_id)
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Ziel nicht gefunden")
+    ensure_own(target)
     db.delete(target)
     audit.record(db, "traceroute_target_delete", user_id=user.id, username=user.username,
                  detail=str(target_id))
@@ -126,7 +130,16 @@ async def run_target_now(
     }
     audit.record(db, "traceroute_run", user_id=user.id, username=user.username,
                  detail=f"target={target_id}")
+    device_id = target.device_id
     db.commit()
+    if device_id is not None:
+        await run_remote(device_id, "traceroute", target_id)
+        db.rollback()
+        q = select(Traceroute.id).where(Traceroute.target_id == target_id)
+        latest = db.execute(q.order_by(Traceroute.ts.desc()).limit(1)).scalar()
+        if latest is None:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Die Probe hat kein Ergebnis geliefert")
+        return _get_with_hops(db, latest)
     tr_id = await asyncio.to_thread(_run_job, payload, "manual", target_id)
     return _get_with_hops(db, tr_id)
 

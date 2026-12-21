@@ -10,6 +10,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import TimeSeriesChart from "../components/Chart";
+import { DeviceCell, DeviceChoice, DeviceSelect, matchesDevice, useDevices, useVisibleSelection } from "../components/Devices";
 import { Badge, ErrorBox, Modal } from "../components/common";
 import { fmtDateTime, fmtNum } from "../util";
 
@@ -42,6 +43,8 @@ const QUICK_PRESETS: TargetRow[] = [
 
 export default function RetransmissionsPage() {
   const { isAdmin } = useAuth();
+  const probes = useDevices();
+  const [device, setDevice] = useState<DeviceChoice>("all");
   const [tests, setTests] = useState<RetransTest[]>([]);
   const [config, setConfig] = useState<RetransConfig | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
@@ -50,6 +53,7 @@ export default function RetransmissionsPage() {
   const [showStart, setShowStart] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  useVisibleSelection(device, tests, selected, setSelected);
 
   function load() {
     api.get<RetransTest[]>("/api/retransmission/tests?days=30").then((rows) => {
@@ -115,11 +119,14 @@ export default function RetransmissionsPage() {
     <div>
       <div className="topbar">
         <h1>TCP-Retransmissions</h1>
-        {isAdmin && (
-          <button className="primary" onClick={() => setShowStart(true)}>
-            Test starten
-          </button>
-        )}
+        <div className="row">
+          <DeviceSelect probes={probes} value={device} onChange={setDevice} />
+          {isAdmin && (
+            <button className="primary" onClick={() => setShowStart(true)}>
+              Test starten
+            </button>
+          )}
+        </div>
       </div>
       <p className="muted">
         Passive Kurz-Aufnahmen erkennen TCP-Retransmissions im laufenden Traffic. Aktive Tests senden
@@ -136,6 +143,7 @@ export default function RetransmissionsPage() {
               <thead>
                 <tr>
                   <th>Zeit</th>
+                  {probes.length > 0 && <th>Gerät</th>}
                   <th>Interface</th>
                   <th>Modus</th>
                   <th>Status</th>
@@ -145,13 +153,14 @@ export default function RetransmissionsPage() {
                 </tr>
               </thead>
               <tbody>
-                {tests.map((t) => (
+                {tests.filter((t) => matchesDevice(device, t)).map((t) => (
                   <tr
                     key={t.id}
                     style={{ cursor: "pointer", background: selected === t.id ? "var(--bg)" : undefined }}
                     onClick={() => setSelected(t.id)}
                   >
                     <td>{fmtDateTime(t.ts)}</td>
+                    {probes.length > 0 && <td><DeviceCell row={t} probes={probes} /></td>}
                     <td>{t.interface}</td>
                     <td>
                       <span className={`badge ${t.test_mode === "active" ? "warn" : "dim"}`}>

@@ -34,6 +34,8 @@ class RetransmissionTest(Base):
     __tablename__ = "retransmission_tests"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # Messendes Gerät: None = dieses hier, sonst die Probe (RemoteProbe.id), siehe services/device_sync
+    device_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ts: Mapped[datetime] = utc_column(default=utcnow, index=True, nullable=False)
     # "manual" | "scheduled"
     source: Mapped[str] = mapped_column(String(16), default="manual", nullable=False)

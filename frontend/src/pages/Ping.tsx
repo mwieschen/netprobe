@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError, PingJob, PingSample, PingSeriesPoint } from "../api";
 import { useAuth } from "../auth";
 import TimeSeriesChart from "../components/Chart";
+import { DeviceCell, DeviceChoice, DevicePicker, DeviceSelect, matchesDevice, useDevices, useVisibleSelection, withDevice } from "../components/Devices";
 import { ErrorBox, Modal } from "../components/common";
 import TimeRangePicker, {
   chartWindowProps, isLiveWindow, loadQuery, TimeWindow, windowQuery,
@@ -14,6 +15,8 @@ interface Stats { count: number; loss: number; loss_pct: number; rtt_min: number
 
 export default function PingPage() {
   const { isAdmin } = useAuth();
+  const probes = useDevices();
+  const [device, setDevice] = useState<DeviceChoice>("all");
   const [jobs, setJobs] = useState<PingJob[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [points, setPoints] = useState<PingSeriesPoint[]>([]);
@@ -22,6 +25,8 @@ export default function PingPage() {
   const [live, setLive] = useState<Record<number, PingSample[]>>({});
   const [showModal, setShowModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useVisibleSelection(device, jobs, selected, setSelected);
+
   const esRef = useRef<EventSource | null>(null);
 
   function loadJobs() {
@@ -91,11 +96,17 @@ export default function PingPage() {
         ...liveNew.filter((s) => !s.ok).map((s) => [new Date(s.ts).getTime(), 0] as [number, number | null]),
       ];
 
+  const showDevice = probes.length > 0 || jobs.some((x) => x.master_id);
+  const selectedJob = jobs.find((j) => j.id === selected);
+
   return (
     <div>
       <div className="topbar">
         <h1>Dauerping</h1>
-        {isAdmin && <button className="primary" onClick={() => setShowModal(true)}>Job hinzufügen</button>}
+        <div className="row">
+          <DeviceSelect probes={probes} value={device} onChange={setDevice} />
+          {isAdmin && <button className="primary" onClick={() => setShowModal(true)}>Job hinzufügen</button>}
+        </div>
       </div>
       <ErrorBox error={error} />
 
@@ -103,13 +114,14 @@ export default function PingPage() {
         <div className="table-scroll">
           <table>
             <thead>
-              <tr><th>Name</th><th>Host</th><th className="num">Intervall</th><th>Status</th><th></th></tr>
+              <tr><th>Name</th>{showDevice && <th>Gerät</th>}<th>Host</th><th className="num">Intervall</th><th>Status</th><th></th></tr>
             </thead>
             <tbody>
-              {jobs.map((j) => (
+              {jobs.filter((j) => matchesDevice(device, j)).map((j) => (
                 <tr key={j.id} style={{ cursor: "pointer", background: selected === j.id ? "var(--bg)" : undefined }}
                     onClick={() => setSelected(j.id)}>
                   <td>{j.name}</td>
+                  {showDevice && <td><DeviceCell row={j} probes={probes} /></td>}
                   <td>{j.host}</td>
                   <td className="num">{j.interval_s}s</td>
                   <td>
@@ -118,7 +130,7 @@ export default function PingPage() {
                     </span>
                   </td>
                   <td className="num" onClick={(e) => e.stopPropagation()}>
-                    {isAdmin && (
+                    {isAdmin && !j.master_id && (
                       <div className="row" style={{ justifyContent: "flex-end" }}>
                         {j.status !== "running" && <button onClick={() => control(j.id, "start")}>Start</button>}
                         {j.status === "running" && <button onClick={() => control(j.id, "pause")}>Pause</button>}
@@ -129,7 +141,7 @@ export default function PingPage() {
                   </td>
                 </tr>
               ))}
-              {!jobs.length && <tr><td colSpan={5} className="muted">Keine Jobs.</td></tr>}
+              {!jobs.length && <tr><td colSpan={6} className="muted">Keine Jobs.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -138,7 +150,7 @@ export default function PingPage() {
       {selected !== null && (
         <>
           <div className="topbar">
-            <h2>{jobs.find((j) => j.id === selected)?.name}</h2>
+            <h2>{selectedJob && withDevice(probes, selectedJob.name, selectedJob.device_id)}</h2>
             <TimeRangePicker value={win} onChange={setWin} presets={PRESETS} />
           </div>
           {stats && (
@@ -182,7 +194,7 @@ export default function PingPage() {
 }
 
 function JobModal({ onClose, setError }: { onClose: () => void; setError: (s: string) => void }) {
-  const [form, setForm] = useState({ name: "", host: "", interval_s: 1 });
+  const [form, setForm] = useState({ name: "", host: "", interval_s: 1, devices: [0] });
   async function save() {
     try {
       await api.post("/api/ping/jobs", form);
@@ -199,7 +211,8 @@ function JobModal({ onClose, setError }: { onClose: () => void; setError: (s: st
         <input value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} placeholder="8.8.8.8" /></div>
       <div className="field"><label>Intervall (Sekunden, min. 1)</label>
         <input type="number" min={1} value={form.interval_s} onChange={(e) => setForm({ ...form, interval_s: +e.target.value })} /></div>
-      <button className="primary" onClick={save}>Speichern</button>
+      <DevicePicker value={form.devices} onChange={(devices) => setForm({ ...form, devices })} />
+      <button className="primary" onClick={save} disabled={!form.devices.length}>Speichern</button>
     </Modal>
   );
 }
