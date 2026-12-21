@@ -918,6 +918,16 @@ class SettingsUpdate(BaseModel):
     retrans_enabled: bool | None = None
     retrans_scheduled_interval_min: int | None = Field(default=None, ge=0, le=1440)
 
+    @field_validator(
+        "speedtest_enabled", "speedtest_interval_min", "retrans_enabled", "retrans_scheduled_interval_min"
+    )
+    @classmethod
+    def _not_null(cls, v: bool | int | None) -> bool | int:
+        # Weglassen heißt „nicht ändern“; ausdrücklich leer ist nur bei der Server-ID sinnvoll.
+        if v is None:
+            raise ValueError("Wert darf nicht leer sein")
+        return v
+
 
 # --- Scheduler (Übersicht & globale Automatisierung) ---
 class SchedulerJobOut(BaseModel):

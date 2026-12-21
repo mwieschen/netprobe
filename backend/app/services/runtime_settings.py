@@ -15,7 +15,7 @@ import json
 import threading
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
 from app import __version__
@@ -74,13 +74,22 @@ def managed_by(db: Session) -> str | None:
     return kvstore.get_value(db, KV_LINK, {})["address"] if _managed(db) else None
 
 
+def _own(db: Session, key: str) -> Any:
+    """Gespeicherter Wert; ein unbrauchbarer darf den Start des Dienstes nicht verhindern."""
+    value = kvstore.get_value(db, key, _BASE[key])
+    try:
+        return getattr(ManagedSettings.model_validate({key: value}), key)
+    except ValidationError:
+        return _BASE[key]
+
+
 def values(db: Session) -> dict[str, Any]:
     """Die geltenden Werte aller verteilbaren Einstellungen."""
     forced = (_managed(db) or {}).get("values", {})
     out = {}
     for key in KEYS:
         value = forced.get(key, _MISSING)
-        out[key] = kvstore.get_value(db, key, _BASE[key]) if value is _MISSING else value
+        out[key] = _own(db, key) if value is _MISSING else value
     return out
 
 

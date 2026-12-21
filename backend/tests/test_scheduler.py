@@ -81,6 +81,28 @@ async def test_saved_settings_survive_restart(admin):
         admin.patch("/api/settings", json={"speedtest_enabled": before})
 
 
+async def test_unusable_stored_setting_does_not_block_start(admin):
+    from app.core.config import settings
+    from app.db.session import session_scope
+    from app.services import kvstore
+    from app.workers.scheduler import SchedulerService
+
+    before = admin.get("/api/settings").json()["speedtest_interval_min"]
+    assert admin.patch("/api/settings", json={"speedtest_interval_min": None}).status_code == 422
+    assert admin.patch("/api/settings", json={"speedtest_server_id": None}).status_code == 200
+    fresh = SchedulerService()
+    try:
+        for bad in (None, "abc", -5):
+            with session_scope() as db:
+                kvstore.set_value(db, "speedtest_interval_min", bad)
+            assert admin.get("/api/settings").status_code == 200
+        fresh.start()
+        assert settings.speedtest_interval_min > 0
+    finally:
+        fresh.shutdown()
+        admin.patch("/api/settings", json={"speedtest_interval_min": before})
+
+
 def test_settings_retransmission_fields_live_reload_scheduler(admin):
     resp = admin.get("/api/settings")
     assert resp.status_code == 200
