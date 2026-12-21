@@ -4,10 +4,10 @@ Korrelation mit anderen Tests, Report-Export (über das bestehende Report-System
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -38,7 +38,10 @@ router = APIRouter(prefix="/api/retransmission", tags=["retransmission"])
 
 def _detail(test: RetransmissionTest) -> RetransTestDetail:
     data = RetransTestDetail.model_validate(test).model_dump()
-    data["configured_targets"] = json.loads(test.target_ips) if test.target_ips else []
+    try:
+        data["configured_targets"] = TypeAdapter(list[dict]).validate_json(test.target_ips or "[]")
+    except ValidationError:
+        data["configured_targets"] = []
     return RetransTestDetail(**data)
 
 

@@ -58,6 +58,9 @@ export default function MapView({ points, height = 360 }: Props) {
 
     L.polyline(coords, { color: "#38bdf8", weight: 2, opacity: 0.8 }).addTo(layer);
     points.forEach((p, i) => {
+      // Leaflet deutet Text als HTML; Hostnamen stammen aus fremdem DNS, daher nur als Textknoten.
+      const label = document.createElement("span");
+      label.textContent = `#${p.hop} ${p.label}`;
       const last = i === points.length - 1;
       L.circleMarker([p.lat, p.lon], {
         radius: last ? 7 : 5,
@@ -66,7 +69,7 @@ export default function MapView({ points, height = 360 }: Props) {
         fillOpacity: 0.9,
         weight: 2,
       })
-        .bindTooltip(`#${p.hop} ${p.label}`, { direction: "top" })
+        .bindTooltip(label, { direction: "top" })
         .addTo(layer);
     });
 

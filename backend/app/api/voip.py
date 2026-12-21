@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -21,6 +22,7 @@ from app.models.voip import VoipServer, VoipTest
 from app.schemas.schemas import (
     VoipAnalysisOut,
     VoipAnalyzeRequest,
+    VoipPortResult,
     VoipServerCreate,
     VoipServerOut,
     VoipServerUpdate,
@@ -32,6 +34,14 @@ from app.services.proc import ToolNotFoundError
 from app.workers.scheduler import scheduler_service
 
 router = APIRouter(prefix="/api/voip", tags=["voip"])
+
+
+def _ports(raw: str | None) -> list[VoipPortResult]:
+    """Portergebnisse; unlesbar gespeicherte dürfen die Seite nicht sperren."""
+    try:
+        return TypeAdapter(list[VoipPortResult]).validate_json(raw or "[]")
+    except ValidationError:
+        return []
 
 
 def _jload(raw: str | None, default):
@@ -51,7 +61,7 @@ def _test_to_out(test: VoipTest) -> VoipTestOut:
         sip_udp_ok=test.sip_udp_ok,
         sip_tcp_ok=test.sip_tcp_ok,
         sip_tls_ok=test.sip_tls_ok,
-        webrtc_results=_jload(test.webrtc_results_json, []),
+        webrtc_results=_ports(test.webrtc_results_json),
         sip_response_ms=test.sip_response_ms,
         sip_response_code=test.sip_response_code,
         tls_handshake_ms=test.tls_handshake_ms,

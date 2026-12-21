@@ -10,6 +10,7 @@ import datetime as dt
 import threading
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.core.timeutils import utcnow
@@ -286,6 +287,54 @@ def test_bad_deliveries_are_dropped(admin, probe):
         with pytest.raises(ValueError):
             link = {"since": "x"}
             device_sync.store_targets(db, link, "r", [{"kind": "wan", "id": 1, "config": {"name": "a"}}])
+
+
+@pytest.mark.parametrize(
+    ("kind", "column", "bad"),
+    [
+        ("voip", "webrtc_results_json", '["x"]'),
+        ("voip", "webrtc_results_json", '[{"port": "viele", "ok": true}]'),
+        ("retransmission", "target_ips", "kein JSON"),
+        ("retransmission", "target_ips", "[1]"),
+        ("health", "details_json", '{"a": NaN}'),
+        ("health", "details_json", '{"a":' * 300 + "1" + "}" * 300),
+    ],
+)
+def test_malformed_json_is_rejected(kind, column, bad):
+    row = {
+        "voip": {"ok": True, "source": "manual"},
+        "retransmission": {"interface": "eth0", "duration_s": 5},
+        "health": {"ok": True, "source": "manual"},
+    }[kind]
+    with pytest.raises(ValidationError) as exc:
+        device_sync._ROWS[kind].model_validate({**row, "ts": utcnow().isoformat(), column: bad})
+    assert column in {e["loc"][0] for e in exc.value.errors()}
+
+
+def test_nested_details_and_analysis_columns():
+    shape = device_sync._JSON_COLUMNS["details_json"]
+    server = {"server": "1.1.1.1", "ok": True, "records": ["1.2.3.4"], "ms": 3.5, "error": None}
+    shape.validate_python({"record_type": "A", "expected": None, "servers": [server]})
+    shape.validate_python({"servers": {"1.1.1.1": server}})
+    assert not {f for f in device_sync._ROWS["voip"].model_fields if "analysis" in f}
+
+
+def test_broken_stored_json_does_not_block_the_page(admin):
+    with session_scope() as db:
+        server = VoipServer(name="kaputt", host="pbx")
+        db.add(server)
+        db.flush()
+        db.add(VoipTest(server_id=server.id, ok=True, webrtc_results_json='["x"]'))
+        test = RetransmissionTest(interface="eth0", duration_s=5, target_ips="kein JSON")
+        db.add(test)
+        db.flush()
+        sid, tid = server.id, test.id
+    row = next(s for s in admin.get("/api/voip/servers").json() if s["id"] == sid)
+    assert row["last_test"]["webrtc_results"] == []
+    assert admin.get(f"/api/retransmission/tests/{tid}").json()["configured_targets"] == []
+    with session_scope() as db:
+        db.delete(db.get(VoipServer, sid))
+        db.delete(db.get(RetransmissionTest, tid))
 
 
 def test_late_pings_are_aggregated_completely(admin, probe):

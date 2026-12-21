@@ -48,7 +48,7 @@ Am Master, an denselben Stellen wie die eigenen:
 - im Dashboard und im Scheduler mit dem Zusatz „· Probenname“
 - im Kundenbericht als eigene Quellen; Vergleichsdiagramme können Master und Probe übereinanderlegen
 
-*Jetzt testen* misst sofort auf der Probe (Anmeldung und Mitschnitt beim VoIP-Test nur am Gerät selbst).
+*Jetzt testen* misst sofort auf der Probe (Anmeldung und Mitschnitt samt Analyse beim VoIP-Test nur am Gerät selbst).
 
 Die Probe liefert alle zehn Sekunden. Ist der Master nicht erreichbar, misst sie weiter und liefert danach nach, solange
 ihre Rohdaten reichen (Dauerping 14 Tage).

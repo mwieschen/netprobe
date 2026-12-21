@@ -18,7 +18,15 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, ValidationError, create_model
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    create_model,
+)
 from sqlalchemy import Boolean, Float, Integer, String, Text, delete, func, select, update
 from sqlalchemy.orm import Session
 
@@ -39,6 +47,7 @@ from app.schemas.schemas import (
     HealthProbeBase,
     PingJobBase,
     TracerouteTargetBase,
+    VoipPortResult,
     VoipServerBase,
     WanTargetBase,
 )
@@ -52,6 +61,10 @@ log = get_logger("netprobe.devices")
 MAX_ROWS = 3000
 MAX_TARGETS = 1000
 _LIVE_S = 60
+
+_Scalar = str | int | Annotated[float, Field(allow_inf_nan=False)] | bool | None
+# Verschachtelung begrenzt, damit gespeicherte Werte immer wieder ausgebbar sind
+_Flat = _Scalar | list[_Scalar] | dict[str, _Scalar | list[_Scalar]]
 
 
 class _PingConfig(PingJobBase):
@@ -103,10 +116,18 @@ DEVICE_KINDS = tuple(k for k in KINDS if k not in TARGET_KINDS)
 # --------------------------------------------------------------------------- #
 
 
-def _json_text(kind: type) -> Any:
+# Aufbau der JSON-Spalten. Was hier fehlt, wird nicht übertragen: Die Mitschnitt-Analysen
+# (sip/codec/rtp) bleiben wie der Mitschnitt selbst auf der Probe.
+_JSON_COLUMNS: dict[str, TypeAdapter] = {
+    "webrtc_results_json": TypeAdapter(Annotated[list[VoipPortResult], Field(max_length=100)]),
+    "target_ips": TypeAdapter(Annotated[list[dict[str, _Scalar]], Field(max_length=100)]),
+    "details_json": TypeAdapter(dict[str, _Flat | list[_Flat] | dict[str, _Flat]]),
+}
+
+
+def _json_text(shape: TypeAdapter) -> Any:
     def check(v: str) -> str:
-        if not isinstance(json.loads(v), kind):
-            raise ValueError("unerwartetes JSON")
+        shape.validate_json(v)
         return v
 
     return Annotated[str, Field(max_length=200_000), AfterValidator(check)]
@@ -114,13 +135,19 @@ def _json_text(kind: type) -> Any:
 
 def _columns(k: Kind, model: Any) -> list:
     skip = {"id", "device_id", "capture_path", k.fk}
-    return [c for c in model.__table__.columns if c.name not in skip and not c.foreign_keys]
+    return [
+        c
+        for c in model.__table__.columns
+        if c.name not in skip
+        and not c.foreign_keys
+        and (c.name in _JSON_COLUMNS or not c.name.endswith("_json"))
+    ]
 
 
 def _field(col: Any) -> tuple[Any, Any]:
     kind: Any
-    if col.name.endswith("_json"):
-        kind = _json_text(list if col.default.arg == "[]" else dict)
+    if col.name in _JSON_COLUMNS:
+        kind = _json_text(_JSON_COLUMNS[col.name])
     elif isinstance(col.type, UTCDateTime):
         kind = AwareDatetime
     elif isinstance(col.type, Boolean):
