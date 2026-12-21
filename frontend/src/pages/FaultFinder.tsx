@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import {
-  api, ApiError, FaultConfig, FaultRole, FaultRun, FaultRunSummary, FaultStatus, FaultSuspect, FaultTarget, Report,
-  ReportProfile,
+  api, ApiError, FaultConfig, FaultProbe, FaultRole, FaultRun, FaultRunSummary, FaultStatus, FaultSuspect, FaultTarget,
+  RemoteProbe, Report, ReportProfile,
 } from "../api";
 import { useAuth } from "../auth";
 import { ErrorBox, Modal } from "../components/common";
@@ -33,6 +34,7 @@ const HISTORY = [
 
 const DEFAULTS: FaultConfig = {
   targets: [], interface: "", duration_s: 60, speedtest: true, expected_down: null, expected_up: null, history_hours: 24,
+  probe_ids: null, throughput: true,
 };
 
 const STATUS: Record<FaultStatus, string> = {
@@ -209,6 +211,7 @@ function Setup({ cfg, onChange, open }: { cfg: FaultConfig; onChange: (c: FaultC
         Router, Provider, Internet und DNS werden automatisch erkannt. Je mehr eigene Ziele angegeben sind, desto genauer
         wird die Eingrenzung – mindestens ein Switch oder Gerät im LAN ist empfehlenswert.
       </p>
+      <ProbeSelect cfg={cfg} set={set} />
       {cfg.targets.map((t, i) => {
         const role = ROLES.find((r) => r.value === t.role);
         return (
@@ -278,6 +281,91 @@ function Setup({ cfg, onChange, open }: { cfg: FaultConfig; onChange: (c: FaultC
         </label>
       </div>
     </details>
+  );
+}
+
+/** Mitmessende Probes; ohne eigene Auswahl alle, die gerade verbunden sind. */
+function ProbeSelect({ cfg, set }: { cfg: FaultConfig; set: (patch: Partial<FaultConfig>) => void }) {
+  const [probes, setProbes] = useState<RemoteProbe[]>([]);
+  useEffect(() => {
+    const load = () =>
+      api.get<RemoteProbe[]>("/api/remote-probes").then((r) => setProbes(r.filter((p) => p.status === "active"))).catch(() => {});
+    void load();
+    const timer = window.setInterval(load, 10000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  if (probes.length === 0) {
+    return (
+      <p className="muted">
+        Mit einem zweiten netprobe an einem anderen Switch oder Standort lässt sich der Fehler einer Strecke zuordnen:{" "}
+        <Link to="/probes">Probe hinzufügen</Link>
+      </p>
+    );
+  }
+  const chosen = cfg.probe_ids ?? probes.filter((p) => p.online).map((p) => p.id);
+  const toggle = (id: number, on: boolean) => set({ probe_ids: on ? [...chosen, id] : chosen.filter((x) => x !== id) });
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <div className="muted" style={{ marginBottom: 6 }}>Diese Probes messen mit</div>
+      <div className="row">
+        {probes.map((p) => (
+          <label key={p.id} className="chk">
+            <input type="checkbox" checked={chosen.includes(p.id)} onChange={(e) => toggle(p.id, e.target.checked)} />
+            {p.name} <span className={`badge ${p.online ? "ok" : "err"}`}>{p.online ? "verbunden" : "nicht verbunden"}</span>
+          </label>
+        ))}
+      </div>
+      <label className="chk" style={{ marginTop: 8 }}>
+        <input type="checkbox" checked={cfg.throughput} onChange={(e) => set({ throughput: e.target.checked })} />
+        Durchsatz zwischen den Geräten messen (belegt LAN bzw. VPN je Probe etwa 20 Sekunden)
+      </label>
+    </div>
+  );
+}
+
+function Probes({ probes }: { probes: FaultProbe[] }) {
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <h2>Weitere Messpunkte</h2>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Von</th><th>Nach</th><th className="num">Verlust</th><th className="num">Latenz ø</th>
+              <th className="num">max</th><th className="num">Jitter</th>
+            </tr>
+          </thead>
+          <tbody>
+            {probes.map((p) => [
+              <tr key={p.id} style={{ background: "var(--bg)" }}>
+                <td colSpan={6}>
+                  <strong>{p.name}</strong> <span className="muted">
+                    {[
+                      p.location,
+                      p.error && `nicht ausgewertet: ${p.error}`,
+                      p.throughput?.to_master != null &&
+                        `Durchsatz ${fmtNum(p.throughput.to_master, 0, "Mbit/s")} zum Messgerät, ${fmtNum(p.throughput.from_master, 0, "Mbit/s")} zurück`,
+                      p.speed && `Internet dort ${fmtNum(p.speed.down, 0)}/${fmtNum(p.speed.up, 0, "Mbit/s")}`,
+                    ].filter(Boolean).join(" · ")}
+                  </span>
+                </td>
+              </tr>,
+              ...(p.targets ?? []).map((t) => (
+                <tr key={`${p.id}-${t.key}`}>
+                  <td className="muted">{p.name}</td>
+                  <td>{t.name}<div className="muted" style={{ fontSize: 12 }}>{t.host}</div></td>
+                  <td className="num">{fmtNum(t.idle.loss_pct, 1, "%")}</td>
+                  <td className="num">{fmtNum(t.idle.avg, 1, "ms")}</td>
+                  <td className="num">{fmtNum(t.idle.max, 1, "ms")}</td>
+                  <td className="num">{fmtNum(t.idle.jitter, 1, "ms")}</td>
+                </tr>
+              )),
+            ])}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }
 
@@ -382,6 +470,8 @@ function Result({ run, results, isAdmin }: { run: FaultRun; results: NonNullable
           <p className="muted">Speedtest: Download {fmtNum(data.speed.down, 1, "Mbit/s")}, Upload {fmtNum(data.speed.up, 1, "Mbit/s")}</p>
         )}
       </div>
+
+      {!!data.probes?.length && <Probes probes={data.probes} />}
 
       {history.length > 0 && (
         <details className="card" style={{ marginBottom: 16 }}>

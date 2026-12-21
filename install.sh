@@ -39,6 +39,7 @@
 #   --install            vollständige Neueinrichtung über eine bestehende Installation
 #                        (Daten + Konfiguration bleiben erhalten)
 #   --interactive        Admin-Passwort, Firewall und Netzwerk interaktiv abfragen
+#   --probe=CODE         dieses Gerät nach der Installation als Probe mit einem Master koppeln
 #   -h, --help           diese Hilfe
 #
 set -euo pipefail
@@ -85,6 +86,7 @@ OPT_REBUILD_FRONTEND=0
 OPT_RUN_MIGRATIONS=0
 OPT_BACKUP_ONLY=0
 OPT_FORCE=0
+OPT_PROBE_CODE=""
 OPT_ROLLBACK=""        # "" = nein, "latest" oder Snapshot-Verzeichnis
 OPT_LIST_BACKUPS=0
 
@@ -993,6 +995,19 @@ setup_ufw() {
     fi
 }
 
+# Koppelt dieses Gerät als Probe (--probe=CODE). Der laufende Dienst liest die Kopplung selbst aus der
+# Datenbank, ein Neustart ist nicht nötig. Ein Fehlschlag macht die Installation nicht ungültig.
+join_master() {
+    log "Kopple dieses Gerät mit dem Master…"
+    if ( cd "$APP_DIR/backend" && NETPROBE_PROBE_CODE="$OPT_PROBE_CODE" \
+            sudo -u "$APP_USER" --preserve-env=NETPROBE_PROBE_CODE \
+            env NETPROBE_ENV_FILE="$ENV_FILE" "$VENV_DIR/bin/python" -m app.cli probe-join ); then
+        ok "Probe ist angemeldet und misst auf Kommando des Masters mit."
+    else
+        warn "Kopplung fehlgeschlagen (Grund siehe oben). Erneut versuchen: Weboberfläche › Probes › Dieses Gerät."
+    fi
+}
+
 # ---------------------------------------------------------------------------
 # 7. Netzwerk-Konfiguration (optional, mit netplan try)
 # ---------------------------------------------------------------------------
@@ -1649,6 +1664,7 @@ Optionen (bei "curl | bash": ... | sudo bash -s -- <optionen>):
   --update             Update erzwingen (Fehler, wenn nichts installiert ist)
   --install            vollständige Neueinrichtung über eine bestehende Installation
   --interactive        Admin-Passwort, Firewall und Netzwerk interaktiv abfragen
+  --probe=CODE         dieses Gerät als Probe mit einem Master koppeln (Code: dort unter "Probes")
   -h, --help           diese Hilfe
 
 Umgebungsvariablen: NETPROBE_REPO, NETPROBE_REF, NETPROBE_SOURCE_URL,
@@ -1670,6 +1686,7 @@ main() {
             --update)           MODE="update" ;;
             --install)          MODE="install" ;;
             --interactive)      INTERACTIVE=1 ;;
+            --probe=*)          OPT_PROBE_CODE="${1#--probe=}"; [ -n "$OPT_PROBE_CODE" ] || die "--probe braucht den Kopplungscode." ;;
             -h|--help)          usage; exit 0 ;;
             *) die "Unbekannte Option: $1 (siehe --help)" ;;
         esac
@@ -1705,6 +1722,7 @@ main() {
     log "Modus: $([ "$MODE" = "update" ] && echo "Smart-Update" || echo "Neuinstallation")"
 
     if [ "$MODE" = "update" ]; then perform_smart_update; else setup_fresh_installation; fi
+    if [ -n "$OPT_PROBE_CODE" ]; then join_master; fi
 }
 
 # Aufruf und exit in EINER Zeile: Bash hat damit das gesamte Skript gelesen, bevor

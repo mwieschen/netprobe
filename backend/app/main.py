@@ -25,6 +25,7 @@ from app.api import (
     iperf3,
     mtu,
     ping,
+    remote_probes,
     reports,
     retransmission,
     scheduler_api,
@@ -42,6 +43,7 @@ from app.services import fault_service
 from app.services.iperf_service import iperf3_server
 from app.services.long_capture import long_capture_manager
 from app.services.ping_manager import ping_manager
+from app.services.probe_agent import agent as probe_agent
 from app.services.rtp_reflector import rtp_reflector
 from app.workers.scheduler import scheduler_service
 
@@ -58,16 +60,19 @@ async def lifespan(app: FastAPI):
     ping_manager.bind_loop(loop)
     long_capture_manager.bind_loop(loop)
     rtp_reflector.bind_loop(loop)
+    iperf3_server.bind_loop(loop)
     fault_service.close_interrupted()
     scheduler_service.start()
     ping_manager.resume_all()
     long_capture_manager.resume_all()
     iperf3_server.resume()
     await rtp_reflector.resume()
+    probe_agent.start()
     try:
         yield
     finally:
         log.info("netprobe fährt herunter")
+        probe_agent.shutdown()
         scheduler_service.shutdown()
         await ping_manager.shutdown()
         await long_capture_manager.shutdown()
@@ -112,6 +117,8 @@ for router in (
     scheduler_api.router,
     diagnostics.router,
     faultfinder.router,
+    remote_probes.router,
+    remote_probes.agent_router,
     settings_api.router,
     users.router,
     audit_api.router,

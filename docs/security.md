@@ -168,6 +168,14 @@ Der einzige Endpunkt, den Client-PCs erreichen müssen; standardmäßig **abgesc
   bekannte Namen an die lokalen sowie an öffentliche DNS-Server (1.1.1.1, 8.8.8.8).
 - Starten, Löschen, Bericht und Dauerüberwachung erfordern Admin-Rechte.
 
+## Probes (`/api/remote/v1`)
+
+- Anmeldung mit einmaligem Code (48 h), danach Bearer-Token je Probe; der Master speichert nur SHA-256-Prüfsummen,
+  die Probe ihr Token verschlüsselt (Schlüssel aus `NETPROBE_SECRET_KEY`).
+- Die Probe prüft den SPKI-Pin des Masters direkt nach dem TLS-Handshake, vor dem ersten gesendeten Byte.
+- Aufträge und Ergebnisse werden auf beiden Seiten streng validiert; eine Probe misst nur und führt keine
+  freien Befehle aus. Der iperf3-Server des Masters läuft nur während der Durchsatzmessung. Details: `docs/probes.md`.
+
 ## Datenschutz / keine Cloud
 
 - Außer der oben genannten optionalen Geo-Auflösung werden **keine externen

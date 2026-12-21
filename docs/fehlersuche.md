@@ -52,8 +52,8 @@ was gefehlt hat, steht unter „Hinweise und Grenzen der Messung“ – auch im 
 
 ## Grenzen
 
-- Es wird von **einem** Punkt aus gemessen. Fehler zwischen anderen Switches sind nur über SNMP oder
-  Wachtl-Clients sichtbar.
+- Ohne [Probes](probes.md) wird von **einem** Punkt aus gemessen. Fehler zwischen anderen Switches sind dann nur
+  über SNMP oder Wachtl-Clients sichtbar.
 - Ohne LAN-Vergleichsgerät bleiben „lokales Netz“ und „Router“ beide im Verdacht.
 - WLAN-Funkwerte (Signal, Kanal) werden nicht gemessen, nur die Erreichbarkeit von WLAN-Geräten.
 - Der Speedtest belegt die Leitung etwa 30 Sekunden; während des Betriebs ggf. abschalten.

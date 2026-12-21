@@ -28,6 +28,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -40,6 +41,7 @@ from app.db.session import session_scope
 from app.models.fault import FaultRun
 from app.models.mtu import MtuTest
 from app.models.ping import PingJob
+from app.models.remote_probe import RemoteProbe
 from app.models.wachtl import WachtlCheck, WachtlProbe
 from app.services import (
     capture_service,
@@ -47,6 +49,8 @@ from app.services import (
     fault_analysis,
     kvstore,
     mtu_service,
+    probe_hub,
+    probe_link,
     snmp_client,
     speedtest_service,
     traceroute_service,
@@ -55,6 +59,7 @@ from app.services import (
     wan_service,
 )
 from app.services.health import run_check
+from app.services.iperf_service import iperf3_server
 from app.services.parsers import parse_fping_series, parse_ping_series
 from app.services.proc import ToolNotFoundError, run_sync, validate_network_target
 from app.services.report_spec import (
@@ -77,6 +82,7 @@ _DNS_NAMES = ("www.google.com", "www.microsoft.com", "www.cloudflare.com", "www.
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _PING_PERIOD_S = 0.2  # fping -p 200 (wan_service.build_fping_args)
 _LOAD_PING_S = 20
+_PROBE_LEAD_S = 8  # jede Probe fragt alle 3 s nach Aufträgen
 _CAPTURE_MAX_PACKETS = 300_000
 _SYS_NET = Path("/sys/class/net")
 MAX_HISTORY_SOURCES = 80
@@ -118,6 +124,15 @@ def link_counters(iface: str) -> dict:
     errs = [_sys_int(iface, f"statistics/{k}") for k in ("rx_errors", "tx_errors", "collisions")]
     known = [e for e in errs if e is not None]
     return {"errors": sum(known) if known else None, "carrier": _sys_int(iface, "carrier_changes")}
+
+
+def apply_link_delta(own: dict, before: dict, after: dict) -> None:
+    """Fehler und Verbindungsabrisse während der Messung in ``own`` eintragen."""
+    own["errors_total"] = after["errors"]
+    if before["errors"] is not None and after["errors"] is not None:
+        own["errors_delta"] = max(0, after["errors"] - before["errors"])
+    if before["carrier"] is not None and after["carrier"] is not None:
+        own["carrier_delta"] = max(0, after["carrier"] - before["carrier"])
 
 
 def environment(iface: str) -> dict:
@@ -584,7 +599,121 @@ def _wachtl_incidents(db: Session, since: datetime, until: datetime) -> list[dic
 # --------------------------------------------------------------------------- #
 
 
-def _targets(config: dict, own: dict, provider: str | None) -> list[dict]:
+def _select_probes(ids: list[int] | None) -> list[dict]:
+    """Gewünschte Probes (``None`` = alle verbundenen); nicht verbundene tragen ``error``."""
+    with session_scope() as db:
+        q = select(RemoteProbe).where(RemoteProbe.status == "active").order_by(RemoteProbe.id)
+        rows = [
+            p for p in db.execute(q).scalars() if (probe_hub.is_online(p) if ids is None else p.id in ids)
+        ]
+        return [
+            {
+                "id": p.id,
+                "name": p.name,
+                "location": p.location,
+                "kind": p.kind,
+                "address": probe_hub.reachable_address(p) if probe_hub.is_online(p) else None,
+                "error": None if probe_hub.is_online(p) else "nicht mit dem Master verbunden",
+            }
+            for p in rows
+        ]
+
+
+def _probe_jobs(
+    probes: list[dict], targets: list[dict], seconds: int
+) -> tuple[list[tuple[dict, Any]], float]:
+    """Messaufträge an alle verbundenen Probes → (Paare, gemeinsamer Startzeitpunkt)."""
+    active = [p for p in probes if not p["error"]]
+    if not active:
+        return [], time.time()
+    start_at = time.time() + _PROBE_LEAD_S
+    out = []
+    for p in active:
+        wanted = [
+            {"key": f"t:{t['id']}", "host": t["ip"] or t["host"], "port": t.get("port")}
+            for t in targets
+            if _for_probe(p, t)
+        ]
+        wanted += [
+            {"key": f"probe:{o['id']}", "host": o["address"]} for o in active if o is not p and o["address"]
+        ]
+        out.append(
+            (p, probe_hub.hub.submit(p["id"], "measure", {"targets": wanted, "seconds": seconds}, start_at))
+        )
+    return out, start_at
+
+
+def _for_probe(p: dict, t: dict) -> bool:
+    """Ziele, die von dieser Probe aus etwas aussagen."""
+    if t["role"] == "gateway" or t.get("probe_id"):
+        return False  # eigener Router und andere Probes kommen gesondert dazu
+    if p["kind"] == "lan":
+        return True
+    return t["role"] == "reference" or (t["role"] == "service" and t["scope"] == "public")
+
+
+def _probe_result(p: dict, res: probe_link.MeasureResult, targets: list[dict], probes: list[dict]) -> None:
+    """Antwort einer Probe in die Form von ``fault_probes.views`` bringen."""
+    by_key = {f"t:{t['id']}": (t["role"], t["name"]) for t in targets}
+    by_key |= {f"probe:{o['id']}": ("peer", o["name"]) for o in probes}
+    by_key |= {"gateway": ("gateway", "Router"), "master": ("master", "Messgerät")}
+    kinds = {f"probe:{o['id']}": o["kind"] for o in probes}
+    p.update(own=res.own.model_dump(), dns=[s.model_dump() for s in res.dns], l2=res.l2.model_dump())
+    p["warnings"] = res.warnings
+    p["targets"] = [
+        {
+            "key": t.key,
+            "role": by_key[t.key][0],
+            "name": by_key[t.key][1],
+            "host": t.host,
+            "near": kinds.get(t.key, "lan") == "lan",
+            "idle": fault_analysis.series_stats(t.series),
+            "tcp": t.tcp.model_dump() if t.tcp else None,
+        }
+        for t in res.targets
+        if t.key in by_key
+    ]
+
+
+def _probe_throughput(probes: list[dict], progress: Callable[[int, str], None]) -> None:
+    """Durchsatz Master ↔ Probe, nacheinander – gleichzeitig würden sie sich die Leitung teilen."""
+    todo = [p for p in probes if not p["error"]]
+    if not todo:
+        return
+    try:
+        with iperf3_server.temporary() as port:
+            for i, p in enumerate(todo):
+                progress(68 + i * 4 // len(todo), f"Durchsatz messen: {p['name']}")
+                # Über das Internet begrenzt sonst das TCP-Fenster einer einzelnen Verbindung.
+                params = {"port": port, "seconds": 8, "parallel": 1 if p["kind"] == "lan" else 4}
+                job = probe_hub.hub.submit(p["id"], "throughput", params)
+                try:
+                    res = probe_hub.hub.wait(job, 60).model_dump()
+                    if res["error"]:
+                        res["error"] += f" (TCP-Port {port} zum Master freigegeben?)"
+                except probe_hub.ProbeError as exc:
+                    res = {"to_master": None, "from_master": None, "retransmits": None, "error": str(exc)}
+                p["throughput"] = res
+    except (ToolNotFoundError, OSError, TimeoutError) as exc:
+        for p in todo:
+            p.setdefault("throughput", {"error": f"iperf3-Server nicht verfügbar: {exc}"})
+
+
+def _probe_speedtests(probes: list[dict], warnings: list[str]) -> None:
+    """Internetanschluss der anderen Standorte: Vergleichswert für den VPN-Durchsatz."""
+    for p in probes:
+        if p["error"] or p["kind"] != "remote":
+            continue
+        try:
+            res = probe_hub.hub.wait(probe_hub.hub.submit(p["id"], "speedtest", {}), 150).model_dump()
+            if not res["ok"]:
+                raise probe_hub.ProbeError(res["error"] or "ohne Ergebnis")
+            p["speed"] = res
+        except probe_hub.ProbeError as exc:
+            warnings.append(f"Speedtest am Standort {p['name']} fehlgeschlagen: {exc}")
+
+
+def _targets(config: dict, own: dict, provider: str | None, probes: list[dict]) -> list[dict]:
     nets = _nets(own)
     out: list[dict] = []
 
@@ -608,8 +737,15 @@ def _targets(config: dict, own: dict, provider: str | None) -> list[dict]:
         add("provider", "Provider", provider)
     for name, host in REFERENCES:
         add("reference", name, host, port=443)
+    probe_ips = {p["address"] for p in probes if p["address"]}
+    for p in probes:
+        if p["address"]:
+            role = "lan" if p["kind"] == "lan" else "vpn"
+            add(role, p["name"], p["address"], port=None, community="", probe_id=p["id"])
     for t in config.get("targets") or []:
         host = validate_network_target(t["host"])
+        if host in probe_ips:
+            continue  # steht dort schon eine Probe
         if t["role"] in ("switch", "lan", "wlan") and host == own.get("gateway"):
             continue  # Router doppelt angegeben
         add(
@@ -647,7 +783,8 @@ def collect(config: dict, progress: Callable[[int, str], None]) -> dict:
     path = {**route, **path_info(route["hops"], ref_ip)}
     if route["error"]:
         warnings.append(f"Netzwerkpfad nicht ermittelbar: {route['error']}")
-    targets = _targets(config, own, path["provider"])
+    probes = _select_probes(config.get("probe_ids"))
+    targets = _targets(config, own, path["provider"], probes)
     switches = [t for t in targets if t["role"] == "switch" and t["community"]]
 
     # Ein geplanter Speedtest während der Leerlaufmessung würde die Werte verfälschen.
@@ -658,11 +795,14 @@ def collect(config: dict, progress: Callable[[int, str], None]) -> dict:
             "Während der Messung lief ein anderer Speedtest – Latenzwerte können dadurch erhöht sein."
         )
     speed = None
+    jobs: list[tuple[dict, Any]] = []
     try:
         with ThreadPoolExecutor(max_workers=2 * len(targets) + 8) as pool:
             before = list(pool.map(_snmp, switches))
 
             progress(15, f"Alle Abschnitte gleichzeitig messen ({fmt_duration(seconds)})")
+            jobs, start_at = _probe_jobs(probes, targets, seconds)
+            time.sleep(max(0.0, start_at - time.time()))
             t_idle = time.time()
             pings = [pool.submit(ping_series, t["ip"] or t["host"], seconds) for t in targets]
             attempts = 5
@@ -695,6 +835,17 @@ def collect(config: dict, progress: Callable[[int, str], None]) -> dict:
                     f"Broadcasts, Schleifen und doppelte IP-Adressen nicht geprüft: {l2['error']}"
                 )
 
+            if jobs:
+                progress(62, "Messwerte der Probes einsammeln")
+            # Kürzer als 35 s misst wegen LLDP keine Probe; danach bleibt Zeit für das Abliefern.
+            deadline = start_at + max(seconds, 35) + 100
+            for p, job in jobs:
+                try:
+                    _probe_result(p, probe_hub.hub.wait(job, deadline - time.time()), targets, probes)
+                    warnings += [f"{p['name']}: {w}" for w in p.pop("warnings")]
+                except probe_hub.ProbeError as exc:
+                    p["error"] = str(exc)
+
             progress(65, "Maximale Paketgröße prüfen (MTU)")
             mtu_targets = [
                 t for t in targets if t["idle"]["recv"] and (t["role"] == "vpn" or t["host"] == ref_ip)
@@ -703,6 +854,9 @@ def collect(config: dict, progress: Callable[[int, str], None]) -> dict:
                 mtu_targets, pool.map(_mtu, [t["ip"] or t["host"] for t in mtu_targets]), strict=True
             ):
                 t["mtu"] = res
+
+            if config.get("throughput", True):
+                _probe_throughput(probes, progress)
 
             if config.get("speedtest", True) and have_lock:
                 progress(72, "Internetanschluss unter Last messen (Speedtest)")
@@ -726,8 +880,13 @@ def collect(config: dict, progress: Callable[[int, str], None]) -> dict:
                     # Ohne Last sagen die Pings nichts über das Verhalten unter Last aus.
                     for t in under_load:
                         t.pop("load", None)
+                if any(p["kind"] == "remote" and not p["error"] for p in probes):
+                    progress(85, "Internetanschluss der anderen Standorte messen")
+                    _probe_speedtests(probes, warnings)
             after = list(pool.map(_snmp, switches))
     finally:
+        for _p, job in jobs:
+            probe_hub.hub.cancel(job)
         if have_lock:
             with session_scope() as db:
                 kvstore.release_lock(db, speedtest_service.SPEEDTEST_LOCK)
@@ -742,12 +901,7 @@ def collect(config: dict, progress: Callable[[int, str], None]) -> dict:
         else:
             entry["ports"] = snmp_client.compare_ports(a, b)
         switch_out.append(entry)
-    link1 = link_counters(iface)
-    own["errors_total"] = link1["errors"]
-    if link0["errors"] is not None and link1["errors"] is not None:
-        own["errors_delta"] = max(0, link1["errors"] - link0["errors"])
-    if link0["carrier"] is not None and link1["carrier"] is not None:
-        own["carrier_delta"] = max(0, link1["carrier"] - link0["carrier"])
+    apply_link_delta(own, link0, link_counters(iface))
 
     progress(92, "Gespeicherte Tests einbeziehen")
     expected = {k: config.get(f"expected_{k}") for k in ("down", "up")}
@@ -779,6 +933,7 @@ def collect(config: dict, progress: Callable[[int, str], None]) -> dict:
         "targets": targets,
         "l2": l2,
         "switches": switch_out,
+        "probes": probes,
         "dns": dns,
         "path": path,
         "speed": speed,

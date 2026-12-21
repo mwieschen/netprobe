@@ -318,6 +318,16 @@ sets `sampled` / `packet_count` (true count via `capinfos`).
   surface as `nodata`/`gaps`, never as "ok". `snmp_client.py` is a stdlib SNMPv2c GETBULK reader (read-only); the
   community is never stored, logged or returned. Report: `Report.kind == "fault"` through
   `customer_report.finalize()` (number, snapshot, hashes, `/verify`). See `docs/fehlersuche.md`.
+- Probes (`docs/probes.md`) — other full netprobe installs measuring for a master during a Fehlersuche. Not to be
+  confused with Wachtl probes: model `RemoteProbe`, admin API `/api/remote-probes`, probe API `/api/remote/v1`
+  (`app/api/remote_probes.py`), page `Probes.tsx`. The probe always connects outwards: `probe_agent.py` (thread
+  started in the lifespan, idle unless KV `probe_link` is set) polls every 3 s through `probe_link.request()` — CA
+  checks are off on purpose, the SPKI pin from the pairing code is compared before anything is sent; keep that order.
+  `probe_hub.py` keeps jobs in memory only; job/result models live in `probe_link.JOBS` and are validated on both
+  sides (a throughput job has no host: always the probe's own master). `fault_service.collect` starts all devices at a
+  common time (relative delay, no clock sync), then runs iperf3 per probe sequentially
+  (`iperf3_server.temporary()`). `fault_probes.py` (pure, imported lazily by `diagnose`) compares the vantage points:
+  a healthy probe on the same gateway exonerates router/line. CLI `probe-join`, `install.sh --probe=CODE`.
 - Wachtl clients — netprobe is the central server for **unmodified** Wachtl Windows probes
   ([fkroczak/Wachtl](https://github.com/fkroczak/Wachtl); we do not change that code).
   `app/api/wachtl_probe.py` re-implements Wachtl's probe API v1 (`/api/probe/v1`: enroll, config with

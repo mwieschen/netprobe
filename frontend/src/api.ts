@@ -745,6 +745,49 @@ export interface FaultConfig {
   expected_down: number | null;
   expected_up: number | null;
   history_hours: number;
+  /** Mitmessende Probes; null = alle verbundenen */
+  probe_ids: number[] | null;
+  throughput: boolean;
+}
+
+export interface RemoteProbe {
+  id: number;
+  name: string;
+  location: string;
+  kind: "lan" | "remote";
+  status: "pending" | "active";
+  online: boolean;
+  last_seen: string | null;
+  last_ip: string | null;
+  hostname: string;
+  version: string;
+  code_expires: string | null;
+}
+
+export interface RemoteProbeCode {
+  probe: RemoteProbe;
+  code: string;
+}
+
+export interface ProbeLink {
+  linked: boolean;
+  master?: string;
+  name?: string;
+  since?: string;
+  connected?: boolean;
+  busy?: boolean;
+  error?: string | null;
+}
+
+export interface FaultProbe {
+  id: number;
+  name: string;
+  location: string;
+  kind: "lan" | "remote";
+  error: string | null;
+  targets?: { key: string; role: string; name: string; host: string; idle: FaultPing }[];
+  throughput?: { to_master?: number | null; from_master?: number | null; error: string | null };
+  speed?: { down: number | null; up: number | null };
 }
 
 export interface FaultRunSummary {
@@ -794,6 +837,7 @@ export interface FaultRun extends FaultRunSummary {
         mtu?: { ok: boolean; path_mtu: number | null };
       }[];
       speed: { down: number; up: number } | null;
+      probes?: FaultProbe[];
       history: {
         items?: {
           segment: string; type_label: string; name: string; detail: string; severity: "ok" | "warning" | "critical";

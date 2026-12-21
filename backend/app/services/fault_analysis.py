@@ -41,6 +41,9 @@ ROLES: dict[str, str] = {
     "vpn": "Ziel hinter dem VPN",
     "vpn_peer": "VPN-Gegenstelle (öffentliche Adresse)",
     "service": "Dienst / Server",
+    # nur aus Sicht einer Probe
+    "master": "Messgerät (Master)",
+    "peer": "anderer Messpunkt",
 }
 USER_ROLES = ("switch", "lan", "wlan", "vpn", "vpn_peer", "service")
 
@@ -105,6 +108,23 @@ CAUSES: dict[str, tuple[str, str, tuple[str, ...]]] = {
         (
             "Gerät einschalten bzw. prüfen, Netzwerkkabel und Switchport des Geräts tauschen.",
             "Prüfen, ob das Gerät Pings überhaupt beantwortet (Firewall).",
+        ),
+    ),
+    "lan_branch": (
+        "lan",
+        "Strecke zu einem Messpunkt (Switch, Uplink oder Kabel)",
+        (
+            "Switch, an dem der genannte Messpunkt hängt, und dessen Uplink zum Hauptswitch prüfen.",
+            "Probe direkt am Hauptswitch anschließen und erneut messen – ist der Fehler weg, liegt er an der "
+            "Strecke dazwischen.",
+        ),
+    ),
+    "lan_dhcp": (
+        "lan",
+        "Unterschiedliche Netzwerkeinstellungen (zweiter DHCP-Server oder Router)",
+        (
+            "Prüfen, ob ein zweiter Router oder DHCP-Server im Netz aktiv ist (z. B. mitgebrachter WLAN-Router).",
+            "Gateway-Einträge der betroffenen Geräte vergleichen; fest eingetragene Werte korrigieren.",
         ),
     ),
     "wlan": (
@@ -177,6 +197,15 @@ CAUSES: dict[str, tuple[str, str, tuple[str, ...]]] = {
         (
             "MSS-Clamping am VPN-Gateway aktivieren bzw. die Tunnel-MTU verkleinern.",
             "ICMP „Fragmentation needed“ in der Firewall zulassen.",
+        ),
+    ),
+    "vpn_slow": (
+        "vpn",
+        "VPN-Durchsatz deutlich unter den Internetanschlüssen",
+        (
+            "CPU-Last der VPN-Gateways während einer Übertragung prüfen; Verschlüsselung mit Hardware-Unterstützung "
+            "(AES-GCM) oder ein anderes Protokoll verwenden.",
+            "MTU/MSS des Tunnels und Bandbreitenbegrenzungen bzw. Priorisierung auf beiden Seiten kontrollieren.",
         ),
     ),
     "vpn_remote": (
@@ -300,7 +329,7 @@ def quality(ping: dict | None, lim: dict) -> dict:
     return {"level": level, "kinds": kinds, "text": ", ".join(parts)}
 
 
-def _seen_behind(up: dict, behind: list[dict]) -> bool:
+def seen_behind(up: dict, behind: list[dict]) -> bool:
     """Zeigt sich das Problem des Abschnitts ``up`` auch bei *allen* Zielen dahinter?
 
     Ein einziges besseres Ziel dahinter entlastet: dessen Pakete liefen über ``up``.
@@ -384,7 +413,7 @@ def attribute_outages(sources: list[dict], tol_s: float = 90.0) -> list[dict]:
 # --------------------------------------------------------------------------- #
 
 
-class _Case:
+class Case:
     """Sammelt Indizien, Entlastungen und Folgen."""
 
     def __init__(self) -> None:
@@ -416,7 +445,7 @@ class _Case:
 
 def diagnose(d: dict) -> dict:
     """Wertet alle Messdaten eines Laufs aus. Aufbau von ``d`` siehe ``fault_service.collect``."""
-    c = _Case()
+    c = Case()
     th = d["thresholds"]
     own = d.get("own") or {}
     targets = []
@@ -440,6 +469,11 @@ def diagnose(d: dict) -> dict:
     inet_down = bool(refs) and all(t["level"] == 3 for t in refs)
     inet_bad = bool(refs) and len(bad_refs) * 2 > len(refs)
 
+    from app.services import fault_probes  # baut auf diesem Modul auf
+
+    probes = fault_probes.views(d)
+    witness = fault_probes.healthy_witness(probes, own)
+
     _own_link(c, own)
     _layer2(c, d.get("l2") or {}, gw, own)
     _switch_ports(c, d.get("switches") or [])
@@ -447,10 +481,25 @@ def diagnose(d: dict) -> dict:
     # --- LAN-Geräte und Router -------------------------------------------------
     bad_lan = [t for t in lan if t["level"]]
     good_lan = [t for t in lan if not t["level"]]
-    gw_bad = bool(gw and gw["level"] and _seen_behind(gw, [t["ping"] for t in refs]))
+    gw_bad = bool(gw and gw["level"] and seen_behind(gw, [t["ping"] for t in refs]))
     if gw and gw["level"] == 3 and inet_down:
         gw_bad = True
-    if gw and gw["level"] and not gw_bad:
+    # Eine Probe am selben Router hatte zur selben Zeit keine Störung: dann liegt es an diesem Anschluss.
+    own_only = witness is not None and (gw_bad or inet_bad)
+    if own_only and witness:
+        gw_bad = False
+        c.add(
+            "own_link",
+            0.5 if good_lan else 0.85,
+            f"Von {witness['name']} aus sind Router und Internet zur selben Zeit in Ordnung – gestört ist nur der "
+            "Weg vom Messgerät aus.",
+        )
+        c.affected.update(
+            dict.fromkeys(
+                ("router", "line", "internet"), "nur vom Messgerät aus gestört, nicht im übrigen Netz"
+            )
+        )
+    if gw and gw["level"] and not gw_bad and not own_only:
         c.note(
             "router",
             f"Router: {gw['text']} – das Internet dahinter ist nicht im gleichen Maß betroffen. "
@@ -489,13 +538,29 @@ def diagnose(d: dict) -> dict:
             p = 0.6 if gw["level"] >= 2 else 0.4
             c.add("router", p, f"Router im eigenen Netz: {gw['text']}.")
             c.add("lan", p, f"Schon der Weg bis zum Router ist gestört: {gw['text']}.")
-    if not common_lan:
+    if not common_lan and not (own_only and not good_lan):
         for t in bad_lan:
+            if t.get("probe_id") and any(p["id"] == t["probe_id"] for p in probes):
+                continue  # wird mit den Messwerten der Probe selbst bewertet (fault_probes)
             if t["role"] == "switch" and t["level"] < 3 and good_lan:
                 c.note(
                     "lan",
                     f"Switch {t['name']}: {t['text']}. Switches beantworten Pings nachrangig; "
                     "andere LAN-Ziele sind in Ordnung.",
+                )
+                continue
+            fine = [
+                p["name"]
+                for p in probes
+                if p["kind"] == "lan"
+                and any(r["key"] == f"t:{t['id']}" and r["level"] == 0 for r in p["rows"])
+            ]
+            if fine:
+                c.add(
+                    "lan",
+                    0.5,
+                    f"{t['name']} ({t['host']}): {t['text']}, von {fine[0]} aus zur selben Zeit einwandfrei – das Gerät "
+                    "ist in Ordnung, betroffen ist die Strecke zwischen Messgerät und Gerät.",
                 )
                 continue
             cause = "wlan" if t["role"] == "wlan" else "lan_device"
@@ -505,7 +570,7 @@ def diagnose(d: dict) -> dict:
                 f"{t['name']} ({t['host']}): {t['text']}.",
                 subject=t["name"],
             )
-    upstream_bad = common_lan or gw_bad
+    upstream_bad = common_lan or gw_bad or own_only
 
     if gw and not gw["level"]:
         c.ok("router", f"Router {gw['host']}: {gw['text']}.")
@@ -513,7 +578,9 @@ def diagnose(d: dict) -> dict:
         c.ok("lan", f"{_names(good_lan)}: ohne Auffälligkeit ({good_lan[0]['text']}).")
 
     # --- Internetanschluss und Internet ------------------------------------------
-    if inet_bad and upstream_bad:
+    if inet_bad and own_only:
+        pass
+    elif inet_bad and upstream_bad:
         c.affected["line"] = c.affected["internet"] = "Folge der Störung davor"
     elif inet_bad:
         worst = max(bad_refs, key=lambda t: t["level"])
@@ -526,7 +593,7 @@ def diagnose(d: dict) -> dict:
         silent_gw = bool(gw and gw["level"] == 3)
         if silent_gw and inet_down:
             pass  # oben als gw_bad behandelt
-        elif prov and prov["level"] and _seen_behind(prov, [t["ping"] for t in refs]):
+        elif prov and prov["level"] and seen_behind(prov, [t["ping"] for t in refs]):
             c.add(
                 "line",
                 0.9 if worst["level"] >= 2 else 0.6,
@@ -557,8 +624,20 @@ def diagnose(d: dict) -> dict:
     _load(c, d, gw, refs, base_bad)
     _speed(c, d, own)
     _dns(c, d.get("dns") or [], inet_bad)
-    _vpn(c, role("vpn"), role("vpn_peer"), upstream_bad, inet_bad)
+    sites = {p["id"]: p for p in probes if p["kind"] == "remote"}
+    _vpn(c, role("vpn"), role("vpn_peer"), upstream_bad, inet_bad, sites)
     _services(c, role("service"), upstream_bad, inet_bad)
+    if own_only:
+        where = "own"
+    elif common_lan:
+        where = "lan"
+    elif gw_bad:
+        where = "router"
+    elif inet_bad:
+        where = "internet" if c.evidence.get("internet") else "line"
+    else:
+        where = None
+    fault_probes.assess(c, d, probes, master_bad=where)
     _history(c, d.get("history") or {})
     return _verdict(c, d, targets)
 
@@ -568,7 +647,7 @@ def _names(ts: list[dict], n: int = 3) -> str:
     return ", ".join(names[:n]) + (f" und {len(names) - n} weitere" if len(names) > n else "")
 
 
-def _own_link(c: _Case, own: dict) -> None:
+def _own_link(c: Case, own: dict) -> None:
     if not own:
         return
     bad = False
@@ -612,7 +691,7 @@ def _own_link(c: _Case, own: dict) -> None:
         )
 
 
-def _layer2(c: _Case, l2: dict, gw: dict | None, own: dict) -> None:
+def _layer2(c: Case, l2: dict, gw: dict | None, own: dict) -> None:
     bpps = l2.get("broadcast_pps")
     if bpps is not None:
         if bpps >= 1000:
@@ -647,7 +726,7 @@ def _layer2(c: _Case, l2: dict, gw: dict | None, own: dict) -> None:
         )
 
 
-def _switch_ports(c: _Case, switches: list[dict]) -> None:
+def _switch_ports(c: Case, switches: list[dict]) -> None:
     for sw in switches:
         if sw.get("error"):
             c.note("lan", f"Switch {sw['name']}: SNMP-Abfrage nicht möglich ({sw['error']}).")
@@ -689,7 +768,7 @@ def _switch_ports(c: _Case, switches: list[dict]) -> None:
             c.ok("lan", f"Switch {sw['name']}: {up} aktive Ports ohne neue Fehler.")
 
 
-def _path(c: _Case, path: dict) -> None:
+def _path(c: Case, path: dict) -> None:
     if (path.get("private_hops") or 0) >= 2:
         c.note(
             "router",
@@ -704,7 +783,7 @@ def _path(c: _Case, path: dict) -> None:
         )
 
 
-def _load(c: _Case, d: dict, gw: dict | None, refs: list[dict], base_bad: bool) -> None:
+def _load(c: Case, d: dict, gw: dict | None, refs: list[dict], base_bad: bool) -> None:
     """Latenzanstieg während des Speedtests (Pufferüberlauf am Engpass)."""
 
     def delta(t: dict) -> float | None:
@@ -734,7 +813,7 @@ def _load(c: _Case, d: dict, gw: dict | None, refs: list[dict], base_bad: bool) 
         c.ok("line", f"Latenz bleibt auch unter Volllast stabil (+{fmt('ms', round(max(rise, 0), 1))}).")
 
 
-def _speed(c: _Case, d: dict, own: dict) -> None:
+def _speed(c: Case, d: dict, own: dict) -> None:
     sp = d.get("speed")
     if not sp or not sp.get("ok"):
         return
@@ -761,7 +840,7 @@ def _speed(c: _Case, d: dict, own: dict) -> None:
         c.ok("line", "; ".join(fine) + ".")
 
 
-def _dns(c: _Case, servers: list[dict], inet_bad: bool) -> None:
+def _dns(c: Case, servers: list[dict], inet_bad: bool) -> None:
     if not servers:
         return
     local = [s for s in servers if not s["public"]]
@@ -787,13 +866,29 @@ def _dns(c: _Case, servers: list[dict], inet_bad: bool) -> None:
             c.ok("dns", f"{name}: alle {s['n']} Anfragen beantwortet (ø {fmt('ms', s['avg_ms'])}).")
 
 
-def _vpn(c: _Case, inner: list[dict], peers: list[dict], upstream_bad: bool, inet_bad: bool) -> None:
+def _vpn(
+    c: Case, inner: list[dict], peers: list[dict], upstream_bad: bool, inet_bad: bool, sites: dict[int, dict]
+) -> None:
     bad = [t for t in inner if t["level"]]
     good = [t for t in inner if not t["level"]]
     bad_peer = [t for t in peers if t["level"]]
     if bad and (upstream_bad or inet_bad):
         c.affected["vpn"] = "Folge der Störung davor"
         return
+    # Steht am anderen Standort eine Probe, ist bekannt, ob dort das Internet funktioniert.
+    for t in list(bad):
+        site = sites.get(t.get("probe_id") or 0)
+        if site is None or site["inet"] is None:
+            continue
+        bad.remove(t)
+        if not site["inet"]:
+            c.add(
+                "vpn",
+                0.9 if t["level"] >= 2 else 0.6,
+                f"{t['name']} ({t['host']}): {t['text']}, obwohl die Internetanschlüsse beider Standorte in "
+                "Ordnung sind.",
+            )
+        # sonst: fault_probes meldet die Störung am entfernten Standort
     if bad and good:
         for t in bad:
             c.add(
@@ -841,7 +936,7 @@ def _vpn(c: _Case, inner: list[dict], peers: list[dict], upstream_bad: bool, ine
                 c.add("vpn_mtu", 0.4, f"{t['name']}: Pfad-MTU nur {mtu['path_mtu']} Byte.", subject=t["name"])
 
 
-def _services(c: _Case, services: list[dict], upstream_bad: bool, inet_bad: bool) -> None:
+def _services(c: Case, services: list[dict], upstream_bad: bool, inet_bad: bool) -> None:
     for t in services:
         tcp = t.get("tcp")
         failed = bool(tcp and tcp["failed"])
@@ -884,7 +979,7 @@ def _services(c: _Case, services: list[dict], upstream_bad: bool, inet_bad: bool
             )
 
 
-def _history(c: _Case, h: dict) -> None:
+def _history(c: Case, h: dict) -> None:
     """Gespeicherte Messungen der letzten Stunden/Tage einbeziehen."""
     items = h.get("items") or []
     rank = {"critical": 2, "warning": 1}
@@ -943,7 +1038,7 @@ def _history(c: _Case, h: dict) -> None:
         c.add(i["cause"], 0.45 if i["minutes"] >= 10 or i["count"] >= 3 else 0.25, i["text"], when="history")
 
 
-def _verdict(c: _Case, d: dict, targets: list[dict]) -> dict:
+def _verdict(c: Case, d: dict, targets: list[dict]) -> dict:
     suspects: list[dict] = []
     for cause, evs in c.evidence.items():
         seg, title, actions = CAUSES[cause]
@@ -1027,9 +1122,14 @@ def _gaps(d: dict, targets: list[dict]) -> list[str]:
         )
     if "switch" in roles and not d.get("switches"):
         out.append("Switches ohne SNMP geprüft: Portfehler (Kabel, Duplex) wurden nicht ausgelesen.")
+    for p in d.get("probes") or []:
+        if p.get("error"):
+            out.append(f"Messpunkt {p['name']} nicht ausgewertet: {p['error']}.")
+        elif (p.get("throughput") or {}).get("error"):
+            out.append(f"Durchsatz zu {p['name']} nicht gemessen: {p['throughput']['error']}.")
     if "vpn" not in roles:
         out.append("Kein Ziel hinter einem VPN angegeben: VPN nicht geprüft.")
-    elif "vpn_peer" not in roles:
+    elif "vpn_peer" not in roles and not any(p["kind"] == "remote" for p in d.get("probes") or []):
         out.append(
             "Öffentliche Adresse der VPN-Gegenstelle nicht angegeben: Tunnel und Anschluss der Gegenseite nicht getrennt prüfbar."
         )

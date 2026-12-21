@@ -9,6 +9,7 @@ from app.models.health_check import HealthCheckResult, HealthProbe
 from app.models.iperf import IperfResult
 from app.models.mtu import MtuTest
 from app.models.ping import PingAggregate, PingJob, PingSample
+from app.models.remote_probe import RemoteProbe
 from app.models.report import Report
 from app.models.retransmission import (
     RetransmissionTarget,
@@ -58,6 +59,7 @@ __all__ = [
     "PingAggregate",
     "PingJob",
     "PingSample",
+    "RemoteProbe",
     "Report",
     "RetransmissionTarget",
     "RetransmissionTargetConfig",

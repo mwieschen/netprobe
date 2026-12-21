@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ORMModel(BaseModel):
@@ -809,6 +809,9 @@ class FaultRunRequest(BaseModel):
     expected_up: float | None = Field(default=None, gt=0, le=1_000_000)
     # Gespeicherte Tests einbeziehen (0 = nur aktuelle Messung)
     history_hours: int = Field(default=24, ge=0, le=720)
+    # Mitmessende Probes; None = alle, die gerade verbunden sind
+    probe_ids: list[int] | None = Field(default=None, max_length=32)
+    throughput: bool = True
 
 
 class FaultRunSummary(ORMModel):
@@ -839,6 +842,53 @@ class FaultReportRequest(BaseModel):
 class FaultMonitorOut(BaseModel):
     started: int
     already_running: int
+
+
+# --- Probes (weitere netprobe-Geräte als Messpunkte) ---
+class RemoteProbeIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    location: str = Field(default="", max_length=200)
+    kind: Literal["lan", "remote"] = "lan"
+
+    @field_validator("name")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Name fehlt")
+        return v.strip()
+
+
+class RemoteProbeCreate(RemoteProbeIn):
+    # Adresse des Masters aus Sicht der Probe
+    address: str = Field(min_length=1, max_length=300)
+
+
+class RemoteProbeCodeRequest(BaseModel):
+    address: str = Field(min_length=1, max_length=300)
+
+
+class RemoteProbeOut(BaseModel):
+    id: int
+    name: str
+    location: str
+    kind: str
+    status: str
+    online: bool
+    last_seen: datetime | None
+    last_ip: str | None
+    hostname: str
+    version: str
+    code_expires: datetime | None
+
+
+class RemoteProbeCodeOut(BaseModel):
+    probe: RemoteProbeOut
+    # Klartext nur in dieser einen Antwort
+    code: str
+
+
+class ProbeJoinRequest(BaseModel):
+    code: str = Field(min_length=10, max_length=3000)
 
 
 # --- Settings ---

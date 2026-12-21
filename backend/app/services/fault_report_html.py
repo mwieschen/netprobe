@@ -190,6 +190,61 @@ def _environment(data: dict) -> str:
     return "<h2>Umgebung und weitere Messungen</h2>" + _kv(rows)
 
 
+def _probes(data: dict) -> str:
+    """Dieselbe Messung von den anderen Messpunkten aus."""
+    out = []
+    for p in data.get("probes") or []:
+        head = f"<h3>{_e(p['name'])}{' · ' + _e(p['location']) if p.get('location') else ''}</h3>"
+        if p.get("error"):
+            out.append(f'{head}<p class="sub">Nicht ausgewertet: {_e(p["error"])}</p>')
+            continue
+        own, nb, sp, tp = (
+            p["own"],
+            (p.get("l2") or {}).get("neighbor"),
+            p.get("speed"),
+            p.get("throughput") or {},
+        )
+        link = ", ".join(
+            x
+            for x in (
+                f"{own['speed_mbps']} Mbit/s" if own.get("speed_mbps") else "",
+                {"full": "Vollduplex", "half": "Halbduplex"}.get(own.get("duplex") or "", ""),
+                f"{own['errors_delta']} Fehler" if own.get("errors_delta") is not None else "",
+            )
+            if x
+        )
+        info: list[tuple[str, str | None]] = [
+            ("Standort", "gleiches Netz" if p["kind"] == "lan" else "anderer Standort / VPN"),
+            (
+                "Anschluss",
+                _e(f"{', '.join(own['addresses'])} – {link}" if link else ", ".join(own["addresses"])),
+            ),
+            ("Angeschlossen an", _e(f"{nb['name']} Port {nb['port']}") if nb else None),
+        ]
+        if tp.get("to_master") is not None:
+            back = fmt("mbps", tp.get("from_master"))
+            info.append(
+                ("Durchsatz", _e(f"{fmt('mbps', tp['to_master'])} zum Messgerät, {back} vom Messgerät (TCP)"))
+            )
+        if sp:
+            info.append(
+                ("Internet dort", _e(f"Download {fmt('mbps', sp['down'])}, Upload {fmt('mbps', sp['up'])}"))
+            )
+        rows = "".join(
+            f'<tr><td><b>{_e(t["name"])}</b><br><span class="sub">{_e(ROLES[t["role"]])} · {_e(t["host"])}</span></td>'
+            f'<td class="num">{de(t["idle"]["sent"])}</td><td class="num">{fmt("pct", t["idle"]["loss_pct"])}</td>'
+            f'<td class="num">{fmt("ms", t["idle"]["avg"])}</td><td class="num">{fmt("ms", t["idle"]["max"])}</td>'
+            f'<td class="num">{fmt("ms", t["idle"]["jitter"])}</td></tr>'
+            for t in p["targets"]
+        )
+        out.append(
+            f'{head}{_kv(info)}<table><thead><tr><th>Ziel</th><th class="num">Pakete</th><th class="num">Verlust</th>'
+            '<th class="num">Latenz ø</th><th class="num">max</th><th class="num">Jitter</th></tr></thead>'
+            f"<tbody>{rows}</tbody></table>"
+        )
+    return "<h2>Weitere Messpunkte (Probes)</h2>" + "".join(out) if out else ""
+
+
 def _switches(data: dict) -> str:
     out = []
     for sw in data.get("switches") or []:
@@ -304,6 +359,7 @@ def render(snapshot: dict, *, sha256: str | None, draft: bool) -> str:
         _targets(data, verdict),
         _charts(data),
         _environment(data),
+        _probes(data),
         _switches(data),
         _route(data),
         _history(data),
