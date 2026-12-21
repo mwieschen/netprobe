@@ -3,6 +3,7 @@ import { api, ApiError, Speedtest } from "../api";
 import { useAuth } from "../auth";
 import TimeSeriesChart from "../components/Chart";
 import TimeRangePicker, { chartWindowProps, inWindow, loadQuery, TimeWindow } from "../components/TimeRange";
+import { DeviceChoice, DeviceSelect, THIS_DEVICE, useDevices } from "../components/Devices";
 import { ErrorBox } from "../components/common";
 import { fmtDateTime, fmtNum } from "../util";
 
@@ -10,22 +11,24 @@ const PRESETS = ["24h", "7d", "30d", "90d", "365d", "all"];
 
 export default function SpeedtestPage() {
   const { isAdmin } = useAuth();
+  const probes = useDevices();
+  const [device, setDevice] = useState<DeviceChoice>(THIS_DEVICE);
   const [results, setResults] = useState<Speedtest[]>([]);
   const [win, setWin] = useState<TimeWindow>({ range: "24h" });
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   function load() {
-    api.get<Speedtest[]>(`/api/speedtest/results?${loadQuery(win)}`).then(setResults).catch(() => {});
+    api.get<Speedtest[]>(`/api/speedtest/results?${loadQuery(win)}&device=${device}`).then(setResults).catch(() => {});
   }
 
-  useEffect(load, [win]);
+  useEffect(load, [win, device]);
 
   async function runTest() {
     setRunning(true);
     setError(null);
     try {
-      await api.post<Speedtest>("/api/speedtest/run", {});
+      await api.post<Speedtest>("/api/speedtest/run", { device });
       load();
     } catch (err) {
       setError((err as ApiError).detail);
@@ -34,7 +37,7 @@ export default function SpeedtestPage() {
     }
   }
 
-  const chartWin = chartWindowProps(win, setWin);
+  const chartWin = chartWindowProps(win, setWin, device);
   const ok = [...results].reverse().filter((r) => r.ok);
   const toPoint = (sel: (r: Speedtest) => number | null) =>
     ok.map((r) => [new Date(r.ts).getTime(), sel(r)] as [number, number | null]);
@@ -44,6 +47,7 @@ export default function SpeedtestPage() {
       <div className="topbar">
         <h1>Speedtest</h1>
         <div className="row">
+          <DeviceSelect probes={probes} value={device} onChange={setDevice} all={false} />
           <TimeRangePicker value={win} onChange={setWin} presets={PRESETS} />
           {isAdmin && (
             <button className="primary" onClick={runTest} disabled={running}>

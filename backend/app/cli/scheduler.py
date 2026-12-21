@@ -26,10 +26,14 @@ def scheduler_status(args: argparse.Namespace) -> None:
         enabled = values["scheduler_enabled"]
         sp_enabled, sp_interval = values["speedtest_enabled"], values["speedtest_interval_min"]
         rt_enabled, rt_interval = values["retrans_enabled"], values["retrans_scheduled_interval_min"]
-        wan_n = db.query(WanTarget).filter(WanTarget.enabled.is_(True)).count()
-        voip_n = db.query(VoipServer).filter(VoipServer.enabled.is_(True)).count()
-        tr_n = db.query(TracerouteTarget).filter(TracerouteTarget.enabled.is_(True)).count()
-        hc_n = db.query(HealthProbe).filter(HealthProbe.enabled.is_(True)).count()
+
+        def count(model) -> int:
+            return db.query(model).filter(model.enabled.is_(True), model.device_id.is_(None)).count()
+
+        wan_n = count(WanTarget)
+        voip_n = count(VoipServer)
+        tr_n = count(TracerouteTarget)
+        hc_n = count(HealthProbe)
 
     if master:
         print(f"Einstellungen gibt der Master {master} vor.")

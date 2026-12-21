@@ -10,6 +10,7 @@ import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from typing import Any
 
 from pydantic import ValidationError
@@ -21,13 +22,18 @@ from app.core.timeutils import utcnow
 from app.db.session import session_scope
 from app.services import (
     capture_service,
+    device_sync,
     fault_service,
     iperf_service,
     kvstore,
     probe_link,
     runtime_settings,
     speedtest_service,
+    traceroute_service,
+    voip_service,
+    wan_service,
 )
+from app.services import health as health_framework
 from app.services.parsers import parse_iperf3_json
 from app.services.probe_link import LinkError
 from app.services.proc import run_sync
@@ -42,6 +48,10 @@ _IDLE_S = 5.0
 _MAX_BACKOFF_S = 30.0
 # So lange versucht die Probe ein Ergebnis abzuliefern (z. B. weil die Leitung gerade weg ist).
 _UPLOAD_S = 90.0
+# Messwerte der Dauerüberwachung sammeln und in diesem Abstand abliefern
+_PUSH_S = 10.0
+# Beim Nachliefern nach einem Ausfall zwischendurch wieder beim Master melden
+_PUSH_BUDGET_S = 8.0
 
 
 def _addresses() -> list[str]:
@@ -78,8 +88,12 @@ def join(db: Session, code: str) -> dict:
         "name": name[:100],
         "since": utcnow().isoformat(),
     }
+    previous = kvstore.get_value(db, KV_LINK, None)
+    # Neu gekoppelt mit demselben Master: seine Ziele samt Verlauf weiterverwenden
+    released = {} if previous and previous["pin"] == link["pin"] else device_sync.release_targets(db)
     runtime_settings.set_link(db, link)
     scheduler_service.reload_settings()
+    device_sync.activate(released)
     agent.wake()
     return status(db)
 
@@ -88,6 +102,7 @@ def leave(db: Session) -> None:
     """Verbindung trennen; danach gelten wieder die eigenen Einstellungen dieses Geräts."""
     runtime_settings.set_link(db, None)
     scheduler_service.reload_settings()
+    device_sync.activate(device_sync.release_targets(db))
     agent.wake()
 
 
@@ -181,12 +196,51 @@ def _shorten(value: Any) -> Any:
     return value
 
 
+def run_now(job: probe_link.RunJob) -> dict:
+    """Einzelne Messung mit dem normalen Dienst; das Ergebnis geht danach mit den übrigen Werten raus."""
+    with session_scope() as db:
+        if job.kind == "speedtest":
+            if not kvstore.acquire_lock(db, speedtest_service.SPEEDTEST_LOCK, ttl_s=600):
+                raise RuntimeError("Es läuft bereits ein Speedtest.")
+            try:
+                speedtest_service.run_speedtest(db, source="manual")
+                db.commit()
+            finally:
+                kvstore.release_lock(db, speedtest_service.SPEEDTEST_LOCK)
+            return {}
+        model = device_sync.KINDS[job.kind].target
+        target = db.query(model).filter(model.master_id == job.id).first()
+        if target is None:
+            raise RuntimeError("Das Ziel ist dort noch nicht angekommen.")
+        if job.kind == "wan":
+            wan_service.run_target(db, target)
+        elif job.kind == "voip":
+            voip_service.run_test(db, target, source="manual")
+        elif job.kind == "health":
+            health_framework.run_probe(db, target, source="manual")
+        else:
+            traceroute_service.run(
+                db,
+                host=target.host,
+                mode=target.mode,
+                tcp_port=target.tcp_port,
+                queries=target.queries,
+                max_hops=target.max_hops,
+                resolve_geo=target.resolve_geo,
+                source="manual",
+                target_id=target.id,
+            )
+    return {}
+
+
 def execute(kind: str, params: dict, master: str) -> dict:
     job = probe_link.JOBS[kind][0].model_validate(params)
     if isinstance(job, probe_link.MeasureJob):
         raw = measure(job, master)
     elif isinstance(job, probe_link.ThroughputJob):
         raw = throughput(job, master)
+    elif isinstance(job, probe_link.RunJob):
+        raw = run_now(job)
     else:
         raw = fault_service._speedtest()
     return probe_link.JOBS[kind][1].model_validate(_shorten(raw)).model_dump()
@@ -206,6 +260,11 @@ class Agent:
         self._lock = threading.Lock()
         self.connected = False
         self.error: str | None = None
+        # Zuletzt gelieferter Zeitstempel je Ziel; None = beim Master erfragen
+        self._cursors: dict[str, str] | None = None
+        self._cursor_link = ""
+        self._push_lock = threading.Lock()
+        self._next_push = 0.0
 
     @property
     def busy(self) -> bool:
@@ -230,6 +289,7 @@ class Agent:
         with session_scope() as db:
             link = kvstore.get_value(db, KV_LINK, None)
             rev = runtime_settings.applied_revision(db)
+            targets_rev = device_sync.applied_revision(db)
         if not link:
             self.error = None
             return None
@@ -237,7 +297,7 @@ class Agent:
         if token is None:
             self.error = "Zugang nicht lesbar (Geheimschlüssel geändert) – bitte neu koppeln."
             return None
-        return {**link, "token": token, "settings_rev": rev}
+        return {**link, "token": token, "settings_rev": rev, "targets_rev": targets_rev}
 
     def _loop(self) -> None:
         stop, wake = self._stop, self._wake
@@ -260,7 +320,12 @@ class Agent:
             return _IDLE_S
         with self._lock:
             active = sorted(self._active)
-        body = {"active": active, "settings_rev": link["settings_rev"], **_identity()}
+        body = {
+            "active": active,
+            "settings_rev": link["settings_rev"],
+            "targets_rev": link["targets_rev"],
+            **_identity(),
+        }
         try:
             answer = probe_link.request(link["address"], link["pin"], "/poll", body, link["token"])
         except LinkError as exc:
@@ -273,7 +338,11 @@ class Agent:
             log.info("Mit dem Master %s verbunden", link["address"])
         self.connected = True
         wanted = answer.get("settings")
-        self.error = self._apply_settings(link, wanted) if isinstance(wanted, dict) else None
+        error = self._apply_settings(link, wanted) if isinstance(wanted, dict) else None
+        targets = answer.get("targets")
+        if isinstance(targets, dict):
+            error = self._apply_targets(link, targets) or error
+        self.error = error
         job = answer.get("job")
         if isinstance(job, dict) and job.get("kind") in probe_link.JOBS:
             job_id = str(job.get("id"))
@@ -285,7 +354,56 @@ class Agent:
                 threading.Thread(
                     target=self._work, args=(link, job_id, job), name="probe-job", daemon=True
                 ).start()
+        # Ein Master vor 1.8.0 nennt keinen Stand und nimmt keine Werte an.
+        if "targets_rev" in answer and time.monotonic() >= self._next_push:
+            try:
+                more = self.push_results(link)
+                self._next_push = time.monotonic() + (0 if more else _PUSH_S)
+            except LinkError as exc:
+                self._next_push = time.monotonic() + 30
+                self.error = f"Messwerte noch nicht abgeliefert: {exc}"
         return POLL_S
+
+    def push_results(self, link: dict) -> bool:
+        """Liefert neue Messwerte ab → ``True``, wenn noch welche warten."""
+        deadline = time.monotonic() + _PUSH_BUDGET_S
+        master, pin, token = link["address"], link["pin"], link["token"]
+        with self._push_lock:
+            if self._cursor_link != link["since"]:
+                self._cursors, self._cursor_link = None, link["since"]
+            try:
+                if self._cursors is None:
+                    answer = probe_link.request(master, pin, "/cursors", {}, token)
+                    self._cursors = {str(k): str(v) for k, v in (answer.get("cursors") or {}).items()}
+                while True:
+                    with session_scope() as db:
+                        since = datetime.fromisoformat(link["since"])
+                        items, after, more = device_sync.outgoing(db, self._cursors, since)
+                    if not items:
+                        return False
+                    probe_link.request(master, pin, "/results", {"items": items}, token, timeout=60)
+                    self._cursors.update(after)
+                    if not more or time.monotonic() > deadline:
+                        return more
+            except LinkError:
+                # Unklar, ob angekommen: beim nächsten Mal den Stand des Masters erfragen
+                self._cursors = None
+                raise
+
+    def _apply_targets(self, link: dict, wanted: dict) -> str | None:
+        """Ziele des Masters übernehmen → Fehlertext oder ``None``."""
+        rev = str(wanted.get("rev"))[:64]
+        try:
+            with session_scope() as db:
+                changed = device_sync.store_targets(db, link, rev, wanted.get("items"))
+        except ValidationError as exc:
+            error = f"Ziele des Masters nicht übernommen: {probe_link.validation_text(exc)}"
+            if error != self.error:
+                log.warning(error)
+            return error
+        device_sync.activate(changed)
+        log.info("Ziele des Masters übernommen")
+        return None
 
     def _apply_settings(self, link: dict, wanted: dict) -> str | None:
         """Einstellungen des Masters übernehmen → Fehlertext oder ``None``."""
@@ -311,6 +429,8 @@ class Agent:
                 self._stop.wait(min(max(float(job.get("start_in_s") or 0), 0), 60))
                 master = probe_link.split_address(link["address"])[0]
                 body["result"] = execute(job["kind"], job.get("params") or {}, master)
+                if job["kind"] == "run":
+                    self.push_results(link)
             except ValidationError as exc:
                 body["error"] = probe_link.validation_text(exc)
             except Exception as exc:  # noqa: BLE001 - der Master soll den Grund erfahren

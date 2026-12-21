@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import String, Text
+from sqlalchemy import Boolean, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.timeutils import utcnow
@@ -22,6 +22,9 @@ class RemoteProbe(Base):
     location: Mapped[str] = mapped_column(String(200), default="", nullable=False)
     # "lan" (gleicher Standort) | "remote" (anderer Standort, z. B. hinter dem VPN)
     kind: Mapped[str] = mapped_column(String(8), default="lan", nullable=False)
+    # Geplante Messungen ohne Ziel; Intervall und Server wie beim Master
+    speedtest_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    retrans_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # "pending" (Kopplungscode erzeugt) | "active"
     status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
     # Einmaliger Kopplungscode bis zur Anmeldung, danach der dauerhafte Zugang

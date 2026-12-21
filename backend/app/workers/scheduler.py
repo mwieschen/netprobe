@@ -182,7 +182,7 @@ class SchedulerService:
         with session_scope() as db:
             targets = db.query(WanTarget).all()
             wanted: dict[str, WanTarget] = {
-                f"{WAN_JOB_PREFIX}{t.id}": t for t in targets if t.enabled
+                f"{WAN_JOB_PREFIX}{t.id}": t for t in targets if t.enabled and t.device_id is None
             }
 
         for job in self.scheduler.get_jobs():
@@ -208,7 +208,7 @@ class SchedulerService:
         with session_scope() as db:
             servers = db.query(VoipServer).all()
             wanted: dict[str, VoipServer] = {
-                f"{VOIP_JOB_PREFIX}{s.id}": s for s in servers if s.enabled
+                f"{VOIP_JOB_PREFIX}{s.id}": s for s in servers if s.enabled and s.device_id is None
             }
 
         for job in self.scheduler.get_jobs():
@@ -234,7 +234,7 @@ class SchedulerService:
         with session_scope() as db:
             targets = db.query(TracerouteTarget).all()
             wanted: dict[str, TracerouteTarget] = {
-                f"{TRACEROUTE_JOB_PREFIX}{t.id}": t for t in targets if t.enabled
+                f"{TRACEROUTE_JOB_PREFIX}{t.id}": t for t in targets if t.enabled and t.device_id is None
             }
 
         for job in self.scheduler.get_jobs():
@@ -260,7 +260,7 @@ class SchedulerService:
         with session_scope() as db:
             probes = db.query(HealthProbe).all()
             wanted: dict[str, HealthProbe] = {
-                f"{HEALTH_JOB_PREFIX}{p.id}": p for p in probes if p.enabled
+                f"{HEALTH_JOB_PREFIX}{p.id}": p for p in probes if p.enabled and p.device_id is None
             }
 
         for job in self.scheduler.get_jobs():

@@ -330,9 +330,19 @@ sets `sampled` / `packet_count` (true count via `capinfos`).
   a healthy probe on the same gateway exonerates router/line. Settings are distributed master → probe:
   `runtime_settings.py` is the single source for the effective value (master overlay KV `managed_settings` → own KV →
   env; read via `values()`, never `kvstore` directly; `scheduler_service.reload_settings()` after a change). `/poll`
-  carries `settings_rev`, the master answers with `settings` if it differs (`probe_hub.settings_for`; no scheduled
-  speedtests on `lan` probes). To distribute a new setting add it to `ManagedSettings` — never secrets, paths,
+  carries `settings_rev`, the master answers with `settings` if it differs (`probe_hub.settings_for`; speedtest/
+  retransmission on/off per device from `RemoteProbe.speedtest_enabled/retrans_enabled`). To distribute a new setting add it to `ManagedSettings` — never secrets, paths,
   interfaces or retention. A managed probe rejects local changes (409 `ensure_unmanaged`). CLI `probe-join`, `install.sh --probe=CODE`.
+- Targets per device (`device_sync.py`, helpers `app/api/devices.py`) — one configuration at the master, measured by any
+  device. One target row per device: `device_id` (null = this device, else `RemoteProbe.id`; plain int, no FK) on the five
+  target tables and on `traceroutes`/`speedtest_results`/`retransmission_tests`; on a probe the copy carries `master_id`
+  (read-only there, `ensure_own` → 409). `/poll` syncs targets by revision like settings, the probe measures with the normal
+  services and uploads via `/cursors` + `/results` (cursor = max `ts` per target at the master, so outages are filled and
+  duplicates dropped). Results land in the normal tables, hence: **anything that schedules must filter `device_id IS NULL`,
+  and anything that means "this box" (latest speedtest, fault finder, summaries) too**; anything that lists shows the device
+  name. New target types go into `KINDS`; transfer models are generated from the table columns. `matrix()` groups rows with
+  identical config (page `Probes.tsx`, `components/Devices.tsx`). Late pings: `aggregate_ping_samples` keeps the bucket
+  of a remote job's last sample open.
 - Wachtl clients — netprobe is the central server for **unmodified** Wachtl Windows probes
   ([fkroczak/Wachtl](https://github.com/fkroczak/Wachtl); we do not change that code).
   `app/api/wachtl_probe.py` re-implements Wachtl's probe API v1 (`/api/probe/v1`: enroll, config with

@@ -10,11 +10,14 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import MapView, { MapPoint } from "../components/MapView";
+import { DeviceCell, DeviceChoice, DevicePicker, DeviceSelect, matchesDevice, useDevices } from "../components/Devices";
 import { Badge, ErrorBox, Modal } from "../components/common";
 import { fmtDateTime, fmtNum } from "../util";
 
 export default function TraceroutePage() {
   const { isAdmin } = useAuth();
+  const probes = useDevices();
+  const [device, setDevice] = useState<DeviceChoice>("all");
   const [targets, setTargets] = useState<TracerouteTarget[]>([]);
   const [history, setHistory] = useState<TracerouteListItem[]>([]);
   const [current, setCurrent] = useState<Traceroute | null>(null);
@@ -116,15 +119,20 @@ export default function TraceroutePage() {
     [current],
   );
 
+  const showDevice = probes.length > 0 || targets.some((x) => x.master_id);
+
   return (
     <div>
       <div className="topbar">
         <h1>Traceroute</h1>
-        {isAdmin && (
-          <button className="primary" onClick={() => setShowAdd(true)}>
-            Ziel speichern
-          </button>
-        )}
+        <div className="row">
+          <DeviceSelect probes={probes} value={device} onChange={setDevice} />
+          {isAdmin && (
+            <button className="primary" onClick={() => setShowAdd(true)}>
+              Ziel speichern
+            </button>
+          )}
+        </div>
       </div>
       <ErrorBox error={error} />
 
@@ -210,6 +218,7 @@ export default function TraceroutePage() {
               <thead>
                 <tr>
                   <th>Name</th>
+                  {showDevice && <th>Gerät</th>}
                   <th>Host</th>
                   <th>Modus</th>
                   <th className="num">Intervall</th>
@@ -218,9 +227,10 @@ export default function TraceroutePage() {
                 </tr>
               </thead>
               <tbody>
-                {targets.map((t) => (
+                {targets.filter((t) => matchesDevice(device, t)).map((t) => (
                   <tr key={t.id}>
                     <td>{t.name}</td>
+                    {showDevice && <td><DeviceCell row={t} probes={probes} /></td>}
                     <td>{t.host}</td>
                     <td>{t.mode}</td>
                     <td className="num">{t.interval_s}s</td>
@@ -233,18 +243,22 @@ export default function TraceroutePage() {
                           <button disabled={busy} onClick={() => runTarget(t.id)}>
                             Jetzt
                           </button>
-                          <button
-                            onClick={() =>
-                              api
-                                .patch(`/api/traceroute/targets/${t.id}`, { enabled: !t.enabled })
-                                .then(loadTargets)
-                            }
-                          >
-                            {t.enabled ? "Deaktivieren" : "Aktivieren"}
-                          </button>
-                          <button className="danger" onClick={() => removeTarget(t.id)}>
-                            Löschen
-                          </button>
+                          {!t.master_id && (
+                            <>
+                              <button
+                                onClick={() =>
+                                  api
+                                    .patch(`/api/traceroute/targets/${t.id}`, { enabled: !t.enabled })
+                                    .then(loadTargets)
+                                }
+                              >
+                                {t.enabled ? "Deaktivieren" : "Aktivieren"}
+                              </button>
+                              <button className="danger" onClick={() => removeTarget(t.id)}>
+                                Löschen
+                              </button>
+                            </>
+                          )}
                         </div>
                       )}
                     </td>
@@ -398,6 +412,7 @@ export default function TraceroutePage() {
               <tr>
                 <th>Zeit</th>
                 <th>Ziel</th>
+                {probes.length > 0 && <th>Gerät</th>}
                 <th>Quelle</th>
                 <th>Engine</th>
                 <th className="num">Hops</th>
@@ -406,10 +421,11 @@ export default function TraceroutePage() {
               </tr>
             </thead>
             <tbody>
-              {history.map((h) => (
+              {history.filter((h) => matchesDevice(device, h)).map((h) => (
                 <tr key={h.id}>
                   <td>{fmtDateTime(h.ts)}</td>
                   <td>{h.target}</td>
+                  {probes.length > 0 && <td><DeviceCell row={h} probes={probes} /></td>}
                   <td>{h.source === "scheduled" ? "Zeitplan" : "manuell"}</td>
                   <td>{h.engine}</td>
                   <td className="num">{h.total_hops}</td>
@@ -423,7 +439,7 @@ export default function TraceroutePage() {
               ))}
               {!history.length && (
                 <tr>
-                  <td colSpan={7} className="muted">
+                  <td colSpan={8} className="muted">
                     Noch keine Läufe.
                   </td>
                 </tr>
@@ -465,6 +481,7 @@ function TargetModal({
     queries: 3,
     resolve_geo: true,
     interval_s: 900,
+    devices: [0],
   });
 
   async function save() {
@@ -526,7 +543,8 @@ function TargetModal({
           Geo/ASN auflösen (nutzt ip-api.com, falls keine lokale MaxMind-DB)
         </label>
       </div>
-      <button className="primary" onClick={save} disabled={!form.name || !form.host}>
+      <DevicePicker value={form.devices} onChange={(devices) => setForm({ ...form, devices })} />
+      <button className="primary" onClick={save} disabled={!form.name || !form.host || !form.devices.length}>
         Speichern
       </button>
     </Modal>

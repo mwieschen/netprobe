@@ -114,7 +114,7 @@ export default function SchedulerPage() {
               {jobs.map((j) => (
                 <tr key={j.id}>
                   <td>{TYPE_LABEL[j.type]}</td>
-                  <td>{j.label}</td>
+                  <td>{j.label}{j.device && <span className="muted"> · {j.device}</span>}</td>
                   <td className="muted">{j.target ?? "–"}</td>
                   <td>
                     {!j.enabled ? (

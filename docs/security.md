@@ -174,7 +174,8 @@ Der einzige Endpunkt, den Client-PCs erreichen müssen; standardmäßig **abgesc
   die Probe ihr Token verschlüsselt (Schlüssel aus `NETPROBE_SECRET_KEY`).
 - Die Probe prüft den SPKI-Pin des Masters direkt nach dem TLS-Handshake, vor dem ersten gesendeten Byte.
 - Aufträge und Ergebnisse werden auf beiden Seiten streng validiert; eine Probe misst nur und führt keine
-  freien Befehle aus. Der iperf3-Server des Masters läuft nur während der Durchsatzmessung. Details: `docs/probes.md`.
+  freien Befehle aus. Messwerte nimmt der Master nur zu Zielen an, die er dieser Probe zugeordnet hat.
+  Der iperf3-Server des Masters läuft nur während der Durchsatzmessung. Details: `docs/probes.md`.
 
 ## Datenschutz / keine Cloud
 

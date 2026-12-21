@@ -9,6 +9,7 @@ import {
 import { useAuth } from "../auth";
 import TimeSeriesChart from "../components/Chart";
 import TimeRangePicker, { chartWindowProps, inWindow, loadQuery, TimeWindow } from "../components/TimeRange";
+import { DeviceCell, DeviceChoice, DevicePicker, DeviceSelect, matchesDevice, useDevices, useVisibleSelection, withDevice } from "../components/Devices";
 import { Badge, ErrorBox, Modal } from "../components/common";
 import { fmtDateTime, fmtNum } from "../util";
 
@@ -26,6 +27,8 @@ const TYPE_ORDER: HealthCheckType[] = ["dns", "http", "smtp", "imap", "ntp"];
 
 export default function HealthChecksPage() {
   const { isAdmin } = useAuth();
+  const devices = useDevices();
+  const [device, setDevice] = useState<DeviceChoice>("all");
   const [probes, setProbes] = useState<HealthProbe[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [history, setHistory] = useState<HealthCheckResult[]>([]);
@@ -33,6 +36,7 @@ export default function HealthChecksPage() {
   const [showAdd, setShowAdd] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
+  useVisibleSelection(device, probes, selected, setSelected);
 
   function load() {
     api.get<HealthProbe[]>("/api/health-checks").then((p) => {
@@ -69,7 +73,7 @@ export default function HealthChecksPage() {
   }
 
   async function remove(id: number) {
-    if (!confirm("Probe wirklich löschen?")) return;
+    if (!confirm("Prüfung wirklich löschen?")) return;
     await api.del(`/api/health-checks/${id}`);
     if (selected === id) setSelected(null);
     load();
@@ -90,10 +94,11 @@ export default function HealthChecksPage() {
   const grouped = useMemo(() => {
     const m = new Map<HealthCheckType, HealthProbe[]>();
     for (const t of TYPE_ORDER) m.set(t, []);
-    for (const p of probes) m.get(p.check_type)?.push(p);
+    for (const p of probes) if (matchesDevice(device, p)) m.get(p.check_type)?.push(p);
     return m;
-  }, [probes]);
+  }, [probes, device]);
 
+  const showDevice = devices.length > 0 || probes.some((x) => x.master_id);
   const selectedProbe = probes.find((p) => p.id === selected) ?? null;
   const ordered = [...history].reverse();
   const rtPt = ordered.map(
@@ -104,11 +109,14 @@ export default function HealthChecksPage() {
     <div>
       <div className="topbar">
         <h1>System Health</h1>
-        {isAdmin && (
-          <button className="primary" onClick={() => setShowAdd(true)}>
-            Prüfung hinzufügen
-          </button>
-        )}
+        <div className="row">
+          <DeviceSelect probes={devices} value={device} onChange={setDevice} />
+          {isAdmin && (
+            <button className="primary" onClick={() => setShowAdd(true)}>
+              Prüfung hinzufügen
+            </button>
+          )}
+        </div>
       </div>
       <ErrorBox error={error} />
 
@@ -143,6 +151,7 @@ export default function HealthChecksPage() {
               <thead>
                 <tr>
                   <th>Name</th>
+                  {showDevice && <th>Gerät</th>}
                   <th>Ziel</th>
                   <th>Status</th>
                   <th className="num">Antwort</th>
@@ -158,6 +167,7 @@ export default function HealthChecksPage() {
                     onClick={() => setSelected(p.id)}
                   >
                     <td>{p.name}</td>
+                    {showDevice && <td><DeviceCell row={p} probes={devices} /></td>}
                     <td>{p.target}</td>
                     <td>
                       <Badge
@@ -173,18 +183,22 @@ export default function HealthChecksPage() {
                           <button disabled={busy === p.id} onClick={() => run(p.id)}>
                             {busy === p.id ? "läuft…" : "Jetzt"}
                           </button>
-                          <button
-                            onClick={() =>
-                              api
-                                .patch(`/api/health-checks/${p.id}`, { enabled: !p.enabled })
-                                .then(load)
-                            }
-                          >
-                            {p.enabled ? "Deaktivieren" : "Aktivieren"}
-                          </button>
-                          <button className="danger" onClick={() => remove(p.id)}>
-                            Löschen
-                          </button>
+                          {!p.master_id && (
+                            <>
+                              <button
+                                onClick={() =>
+                                  api
+                                    .patch(`/api/health-checks/${p.id}`, { enabled: !p.enabled })
+                                    .then(load)
+                                }
+                              >
+                                {p.enabled ? "Deaktivieren" : "Aktivieren"}
+                              </button>
+                              <button className="danger" onClick={() => remove(p.id)}>
+                                Löschen
+                              </button>
+                            </>
+                          )}
                         </div>
                       )}
                     </td>
@@ -208,7 +222,7 @@ export default function HealthChecksPage() {
       {selectedProbe && (
         <div className="card">
           <h2>
-            Verlauf: {selectedProbe.name}{" "}
+            Verlauf: {withDevice(devices, selectedProbe.name, selectedProbe.device_id)}{" "}
             <span className="muted" style={{ fontSize: 13 }}>
               ({TYPE_LABEL[selectedProbe.check_type]} · {selectedProbe.target})
             </span>
@@ -290,6 +304,7 @@ function ProbeModal({
   const [type, setType] = useState<HealthCheckType>("dns");
   const [target, setTarget] = useState("");
   const [interval_s, setInterval] = useState(300);
+  const [devices, setDevices] = useState([0]);
   const [params, setParams] = useState<Record<string, unknown>>({ record_type: "A", servers: "1.1.1.1,8.8.8.8" });
 
   function setType2(t: HealthCheckType) {
@@ -320,6 +335,7 @@ function ProbeModal({
         target,
         params: p,
         interval_s,
+        devices,
       });
       onSaved();
     } catch (err) {
@@ -464,7 +480,8 @@ function ProbeModal({
         </div>
       )}
 
-      <button className="primary" onClick={save} disabled={!name || !target}>
+      <DevicePicker value={devices} onChange={setDevices} />
+      <button className="primary" onClick={save} disabled={!name || !target || !devices.length}>
         Speichern
       </button>
     </Modal>

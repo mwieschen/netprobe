@@ -242,7 +242,8 @@ def _retrans_snapshot(db: Session, retrans_test_id: int) -> dict:
 def _ping_summaries(db: Session) -> list[dict]:
     since = utcnow() - timedelta(hours=settings.report_ping_window_hours)
     out: list[dict] = []
-    for job in db.execute(select(PingJob).order_by(PingJob.id)).scalars().all():
+    own = select(PingJob).where(PingJob.device_id.is_(None)).order_by(PingJob.id)
+    for job in db.execute(own).scalars().all():
         samples = list(
             db.execute(
                 select(PingSample)
@@ -272,7 +273,8 @@ def _ping_summaries(db: Session) -> list[dict]:
 
 def _wan_summaries(db: Session) -> list[dict]:
     out: list[dict] = []
-    for target in db.execute(select(WanTarget).order_by(WanTarget.id)).scalars().all():
+    own = select(WanTarget).where(WanTarget.device_id.is_(None)).order_by(WanTarget.id)
+    for target in db.execute(own).scalars().all():
         last = db.execute(
             select(WanResult)
             .where(WanResult.target_id == target.id)
@@ -296,7 +298,7 @@ def _wan_summaries(db: Session) -> list[dict]:
 
 def _speedtest_latest(db: Session) -> dict | None:
     sp = db.execute(
-        select(SpeedtestResult).order_by(SpeedtestResult.ts.desc()).limit(1)
+        select(SpeedtestResult).where(SpeedtestResult.device_id.is_(None)).order_by(SpeedtestResult.ts.desc()).limit(1)
     ).scalar_one_or_none()
     if sp is None:
         return None

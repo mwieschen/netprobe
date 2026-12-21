@@ -73,6 +73,17 @@ class SpeedtestJob(BaseModel):
     pass
 
 
+class RunJob(BaseModel):
+    """„Jetzt testen“ für ein vom Master vorgegebenes Ziel (``id``) oder einen Speedtest."""
+
+    kind: Literal["wan", "voip", "traceroute", "health", "speedtest"]
+    id: Annotated[int, Field(ge=1)] | None = None
+
+
+class RunResult(BaseModel):
+    ok: bool = True
+
+
 class OwnResult(BaseModel):
     iface: Text200 = ""
     speed_mbps: Count | None = None
@@ -158,6 +169,7 @@ JOBS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "measure": (MeasureJob, MeasureResult),
     "throughput": (ThroughputJob, ThroughputResult),
     "speedtest": (SpeedtestJob, SpeedtestJobResult),
+    "run": (RunJob, RunResult),
 }
 
 

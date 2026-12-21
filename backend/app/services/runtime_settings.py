@@ -24,6 +24,7 @@ from app.services import kvstore
 
 KV_LINK = "probe_link"
 KV_MANAGED = "managed_settings"
+KV_TARGETS = "managed_targets"
 
 _Int = Annotated[int, Field(ge=0, le=10**9)]
 _Num = Annotated[float, Field(ge=0, le=1e9, allow_inf_nan=False)]
@@ -61,7 +62,8 @@ KEYS = tuple(ManagedSettings.model_fields)
 # Startwerte, bevor KV-Store oder Master sie überschreiben
 _BASE = {k: getattr(settings, k) for k in KEYS}
 _MISSING = object()
-_lock = threading.Lock()
+# Schützt Änderungen an der Kopplung gegen gleichzeitig eintreffende Vorgaben
+link_lock = threading.Lock()
 
 
 def _managed(db: Session) -> dict | None:
@@ -99,7 +101,7 @@ def refresh(db: Session) -> None:
         setattr(settings, key, value)
 
 
-def revision(data: dict) -> str:
+def revision(data: Any) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -115,7 +117,7 @@ def store_managed(db: Session, link: dict, rev: str, data: dict) -> bool:
     Wirft ``ValidationError`` bei unbrauchbaren Werten; dann bleibt der bisherige Stand gültig.
     """
     clean = ManagedSettings.model_validate(data).model_dump(exclude_unset=True)
-    with _lock:
+    with link_lock:
         current = kvstore.get_value(db, KV_LINK, None)
         if not current or current["since"] != link["since"]:
             return False
@@ -126,7 +128,8 @@ def store_managed(db: Session, link: dict, rev: str, data: dict) -> bool:
 
 def set_link(db: Session, link: dict | None) -> None:
     """Kopplung setzen oder lösen; die Vorgabe eines bisherigen Masters entfällt dabei."""
-    with _lock:
+    with link_lock:
         kvstore.set_value(db, KV_LINK, link)
         kvstore.set_value(db, KV_MANAGED, None)
+        kvstore.set_value(db, KV_TARGETS, None)
         db.commit()

@@ -1,7 +1,8 @@
 # Probes: mehrere Messpunkte
 
-Eine **Probe** ist ein zweiter, normal installierter netprobe, der auf Kommando des **Masters** mitmisst. Die
-[Fehlersuche](fehlersuche.md) kann eine Störung dadurch nicht nur einem Abschnitt, sondern einer **Strecke** zuordnen.
+Eine **Probe** ist ein zweiter, normal installierter netprobe, der für den **Master** mitmisst: dauerhaft (Dauerping,
+WAN, VoIP, Traceroute, System Health, Speedtest, Retransmissions) und bei der [Fehlersuche](fehlersuche.md). Eingerichtet
+und ausgewertet wird alles am Master.
 
 ## Einrichten
 
@@ -28,26 +29,57 @@ Der Code gilt einmal und 48 Stunden. Nach einer Neuinstallation der Probe: *Neue
 
 `install.sh` öffnet bei aktiver UFW nur 80 und 443. Für den Durchsatz am Master: `sudo ufw allow 5201/tcp`.
 
+## Ein Ziel, mehrere Geräte
+
+Je Ziel wird am Master ausgewählt, welche Geräte es messen:
+
+- **Beim Anlegen** eines Ziels (z. B. *WAN-Tests › Ziel hinzufügen*) unter *Messen auf*.
+- **Nachträglich** unter *Probes › Was misst welches Gerät?*: eine Zeile je Ziel, eine Spalte je Gerät, Haken setzen.
+  Dort stehen auch Speedtest und Retransmission-Monitoring.
+
+Speedtests sind bei neuen Probes im gleichen Netz aus: Der Master misst den Anschluss schon, gleichzeitige Tests
+verfälschen sich gegenseitig.
+
+## Wo die Daten stehen
+
+Am Master, an denselben Stellen wie die eigenen:
+
+- auf der Seite des Tests, mit Gerätespalte und Auswahl *Alle Geräte / Dieses Gerät / Probe*
+- im Dashboard und im Scheduler mit dem Zusatz „· Probenname“
+- im Kundenbericht als eigene Quellen; Vergleichsdiagramme können Master und Probe übereinanderlegen
+
+*Jetzt testen* misst sofort auf der Probe (Anmeldung und Mitschnitt beim VoIP-Test nur am Gerät selbst).
+
+Die Probe liefert alle zehn Sekunden. Ist der Master nicht erreichbar, misst sie weiter und liefert danach nach, solange
+ihre Rohdaten reichen (Dauerping 14 Tage).
+
+| Aktion | Folge |
+| --- | --- |
+| Haken entfernen | Messung stoppt, bisherige Werte bleiben |
+| Ziel am Master löschen | Ziel und Werte weg, auch auf der Probe |
+| Probe am Master entfernen | ihre Ziele bleiben mit Verlauf abgeschaltet; ihre Speedtests und Retransmission-Tests werden gelöscht |
+| *Verbindung trennen* auf der Probe | Ziele bleiben dort abgeschaltet als eigene |
+
+Weiter nur auf dem jeweiligen Gerät: Packet Captures, iperf3, MTU-Test, Netzwerk-Diagnose, aktive Retransmission-Tests und
+Traceroute ohne gespeichertes Ziel.
+
 ## Einstellungen kommen vom Master
 
-Gearbeitet wird nur am Master. Jede verbundene Probe übernimmt dessen Einstellungen beim nächsten Abruf, also nach
-wenigen Sekunden; war sie offline, sobald sie wieder verbunden ist. *Probes › Einstellungen* zeigt den Stand je Probe.
+Jede verbundene Probe übernimmt die Einstellungen beim nächsten Abruf, also nach wenigen Sekunden; war sie offline,
+sobald sie wieder verbunden ist. *Probes › Einstellungen* zeigt den Stand je Probe (Einstellungen und Ziele).
 
 | Verteilt | Bleibt je Gerät |
 | --- | --- |
-| Speedtest-Intervall und -Server, Retransmission-Monitoring, Automatisierung an/aus | Ziele der Dauerüberwachung (WAN, VoIP, Traceroute, Health, Dauerping) |
-| Mitschnitt-Grenzen, Schwellwerte (`NETPROBE_REPORT_*`, `ANALYSIS_*`, `RETRANS_*`, Latenz) | Interfaces, Pfade, Zeitzone, Aufbewahrungsfristen |
-| | Benutzer, Kennwörter, E-Mail-Versand, Wachtl-Clients, Briefkopf |
+| Speedtest-Intervall und -Server, Retransmission-Intervall, Automatisierung an/aus | Interfaces, Pfade, Zeitzone, Aufbewahrungsfristen |
+| Mitschnitt-Grenzen, Schwellwerte (`NETPROBE_REPORT_*`, `ANALYSIS_*`, `RETRANS_*`, Latenz) | Benutzer, Kennwörter, E-Mail-Versand, Wachtl-Clients, Briefkopf |
+| Ziele, die der Probe zugeordnet sind | eigene Ziele, die direkt auf der Probe angelegt wurden |
 
-- Auf der Probe sind *Einstellungen* und *Scheduler*-Schalter gesperrt. Nach *Verbindung trennen* gelten wieder ihre
-  eigenen Werte.
-- Geplante **Speedtests** laufen nur auf Probes an anderen Standorten. Im gleichen Netz misst der Master den Anschluss
-  bereits; gleichzeitige Tests würden sich gegenseitig verfälschen.
-- Ergebnisse geplanter Tests bleiben auf der Probe gespeichert.
-- Master und Probe brauchen mindestens Version 1.7.0. Ältere Probes messen weiter mit, zeigen aber *Update der Probe
-  nötig*. Updates werden nicht verteilt.
+- Auf der Probe sind *Einstellungen*, *Scheduler*-Schalter und die Ziele des Masters gesperrt. Nach *Verbindung trennen*
+  gelten wieder ihre eigenen Einstellungen.
+- Dafür brauchen Master und Probe Version 1.8.0. Ältere Probes messen bei der Fehlersuche weiter mit, zeigen aber *Update
+  der Probe nötig*. Updates werden nicht verteilt.
 
-## Was gemessen wird
+## Was bei der Fehlersuche gemessen wird
 
 Alle Geräte beginnen gleichzeitig (die Uhren müssen nicht übereinstimmen) und messen: eigenen Anschluss, eigenen
 Router, Master, andere Probes, Internet-Referenzen, die eingetragenen Ziele, DNS, Broadcasts und Nachbar-Switch.
@@ -70,8 +102,9 @@ läuft dort zusätzlich ein Speedtest, damit der VPN-Durchsatz vergleichbar ist.
 
 ## Grenzen
 
-- Ausgewertet wird der gemeinsame Lauf. Dauerpings und andere gespeicherte Tests, die **auf der Probe** laufen,
-  fließen nicht ein; die Dauerüberwachung läuft auf dem Master, auch zu den Probes.
+- Die Fehlersuche wertet den gemeinsamen Lauf aus und den Verlauf des Masters. Gespeicherte Werte der Probes fließen
+  dort nicht ein, weil sie eine andere Strecke sehen.
+- Die Uhren sollten stimmen (NTP): Gespeichert wird die Zeit der Probe.
 - Schwache Hardware begrenzt den Durchsatz. Bei auffälligen Werten mit einem anderen Gerät gegenprüfen.
 - Steht zwischen Master und Probe NAT, kann der Master die Probe nicht anpingen; dann zählt nur die Gegenrichtung.
 - Höchstens 16 Probes.
@@ -81,9 +114,10 @@ läuft dort zusätzlich ein Speedtest, damit der VPN-Durchsatz vergleichbar ist.
 - Die Probe verbindet sich nur per HTTPS und vergleicht den Schlüssel des Masters mit dem im Kopplungscode, bevor sie
   etwas sendet. Ein neuer TLS-Schlüssel am Master (`/etc/netprobe/tls/`) erfordert neue Codes.
 - Der Master speichert nur Prüfsummen der Zugänge, die Probe ihren Zugang verschlüsselt.
-- Eine Probe führt nur drei feste Auftragsarten aus (messen, Durchsatz zum eigenen Master, Speedtest). SNMP-Zugänge
+- Eine Probe führt nur feste Auftragsarten aus (messen, Durchsatz zum eigenen Master, Speedtest, zugeordnetes Ziel sofort messen). SNMP-Zugänge
   werden nie an Probes gegeben.
-- Verteilt werden nur die festen Felder aus `ManagedSettings`, geprüft auf Wertebereiche; Geheimnisse sind nie dabei.
+- Verteilt werden nur die festen Felder aus `ManagedSettings`, geprüft auf Wertebereiche; Geheimnisse sind nie dabei. Auch
+  Ziele und gelieferte Werte werden beim Empfang geprüft; eine Probe kann nur Werte zu ihren eigenen Zielen speichern.
 - *Entfernen* am Master sperrt die Probe sofort.
 
 ## Technik
@@ -92,4 +126,5 @@ läuft dort zusätzlich ein Speedtest, damit der VPN-Durchsatz vergleichbar ist.
 Speicher), `probe_agent.py` (Probe: fragt alle 3 s nach),
 `runtime_settings.py` (geltende Werte: Master → eigene → Env; Abgleich über eine Prüfsumme im Abruf), `fault_probes.py` (Auswertung, rein). API:
 `/api/remote-probes` (Verwaltung), `/api/remote/v1` (Probes, Bearer-Token). Tabelle `remote_probes`
-(Migration `0020_remote_probes`). CLI: `probe-join`.
+(Migration `0020_remote_probes`), Ziele und Ergebnisse je
+Gerät in `device_sync.py` (Migration `0021_device_targets`). CLI: `probe-join`.

@@ -40,6 +40,10 @@ class PingManager:
         Kontext (synchrone Endpunkte) sicher gestartet werden können."""
         self._loop = loop
 
+    @property
+    def loop(self) -> asyncio.AbstractEventLoop | None:
+        return self._loop
+
     async def _ping_once(self, host: str, job_id: int | None = None) -> float | None:
         try:
             proc = await run_async(_build_single_ping_args(host), timeout=5)
@@ -105,7 +109,8 @@ class PingManager:
         self._tasks[job_id] = task
 
     def start(self, job: PingJob) -> None:
-        if self.is_running(job.id):
+        # Mit device_id misst eine Probe dieses Ziel.
+        if job.device_id is not None or self.is_running(job.id):
             return
         job_id, host, interval_s = job.id, job.host, job.interval_s
         try:

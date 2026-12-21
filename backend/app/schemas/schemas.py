@@ -41,6 +41,7 @@ class UserUpdate(BaseModel):
 # --- Speedtest ---
 class SpeedtestOut(ORMModel):
     id: int
+    device_id: int | None = None
     ts: datetime
     ok: bool
     download_mbps: float | None
@@ -56,6 +57,8 @@ class SpeedtestOut(ORMModel):
 
 class SpeedtestRunRequest(BaseModel):
     server_id: int | None = None
+    # 0 = dieses Gerät, sonst Probe-ID
+    device: int = 0
 
 
 # --- WAN ---
@@ -69,7 +72,8 @@ class WanTargetBase(BaseModel):
 
 
 class WanTargetCreate(WanTargetBase):
-    pass
+    # Messende Geräte: 0 = dieses, sonst Probe-ID. Je Gerät entsteht ein eigenes Ziel.
+    devices: list[int] = Field(default=[0], min_length=1, max_length=17)
 
 
 class WanTargetUpdate(BaseModel):
@@ -83,6 +87,8 @@ class WanTargetUpdate(BaseModel):
 
 class WanTargetOut(ORMModel):
     id: int
+    device_id: int | None = None
+    master_id: int | None = None
     name: str
     host: str
     interval_s: int
@@ -107,14 +113,21 @@ class WanResultOut(ORMModel):
 
 
 # --- Dauerping ---
-class PingJobCreate(BaseModel):
+class PingJobBase(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     host: str = Field(min_length=1, max_length=255)
     interval_s: int = Field(default=1, ge=1, le=3600)
 
 
+class PingJobCreate(PingJobBase):
+    # Messende Geräte: 0 = dieses, sonst Probe-ID. Je Gerät entsteht ein eigenes Ziel.
+    devices: list[int] = Field(default=[0], min_length=1, max_length=17)
+
+
 class PingJobOut(ORMModel):
     id: int
+    device_id: int | None = None
+    master_id: int | None = None
     name: str
     host: str
     interval_s: int
@@ -431,7 +444,8 @@ class VoipServerBase(BaseModel):
 
 
 class VoipServerCreate(VoipServerBase):
-    pass
+    # Messende Geräte: 0 = dieses, sonst Probe-ID. Je Gerät entsteht ein eigenes Ziel.
+    devices: list[int] = Field(default=[0], min_length=1, max_length=17)
 
 
 class VoipServerUpdate(BaseModel):
@@ -488,6 +502,8 @@ class VoipTestOut(BaseModel):
 
 class VoipServerOut(VoipServerBase):
     id: int
+    device_id: int | None = None
+    master_id: int | None = None
     created_at: datetime
     last_test: VoipTestOut | None = None
 
@@ -526,7 +542,8 @@ class TracerouteTargetBase(BaseModel):
 
 
 class TracerouteTargetCreate(TracerouteTargetBase):
-    pass
+    # Messende Geräte: 0 = dieses, sonst Probe-ID. Je Gerät entsteht ein eigenes Ziel.
+    devices: list[int] = Field(default=[0], min_length=1, max_length=17)
 
 
 class TracerouteTargetUpdate(BaseModel):
@@ -543,6 +560,8 @@ class TracerouteTargetUpdate(BaseModel):
 
 class TracerouteTargetOut(TracerouteTargetBase):
     id: int
+    device_id: int | None = None
+    master_id: int | None = None
     created_at: datetime
 
 
@@ -576,6 +595,7 @@ class TracerouteHopOut(ORMModel):
 
 class TracerouteOut(ORMModel):
     id: int
+    device_id: int | None = None
     ts: datetime
     target_id: int | None
     target: str
@@ -593,6 +613,7 @@ class TracerouteOut(ORMModel):
 
 class TracerouteListItem(ORMModel):
     id: int
+    device_id: int | None = None
     ts: datetime
     target_id: int | None
     target: str
@@ -618,7 +639,8 @@ class HealthProbeBase(BaseModel):
 
 
 class HealthProbeCreate(HealthProbeBase):
-    pass
+    # Messende Geräte: 0 = dieses, sonst Probe-ID. Je Gerät entsteht ein eigenes Ziel.
+    devices: list[int] = Field(default=[0], min_length=1, max_length=17)
 
 
 class HealthProbeUpdate(BaseModel):
@@ -643,6 +665,8 @@ class HealthCheckResultOut(ORMModel):
 
 class HealthProbeOut(HealthProbeBase):
     id: int
+    device_id: int | None = None
+    master_id: int | None = None
     created_at: datetime
     last_result: HealthCheckResultOut | None = None
 
@@ -688,6 +712,7 @@ class RetransTimelinePointOut(ORMModel):
 
 class RetransTestOut(ORMModel):
     id: int
+    device_id: int | None = None
     ts: datetime
     source: str
     interface: str
@@ -882,12 +907,22 @@ class RemoteProbeOut(BaseModel):
     # Verteilung der Einstellungen: "current" | "pending" | "unsupported" (Probe zu alt);
     # None = nicht verbunden
     settings_state: str | None = None
+    speedtest_enabled: bool = False
+    retrans_enabled: bool = False
 
 
 class RemoteProbeCodeOut(BaseModel):
     probe: RemoteProbeOut
     # Klartext nur in dieser einen Antwort
     code: str
+
+
+class DeviceAssignRequest(BaseModel):
+    kind: Literal["ping", "wan", "voip", "traceroute", "health", "speedtest", "retransmission"]
+    # Ein beliebiges Ziel der Zeile; entfällt bei Speedtest und Retransmission-Monitoring
+    id: int | None = None
+    device: int = Field(ge=0)
+    enabled: bool
 
 
 class ProbeJoinRequest(BaseModel):
@@ -934,6 +969,8 @@ class SchedulerJobOut(BaseModel):
     id: str
     type: str  # speedtest | retransmission | wan | voip | traceroute | health
     label: str
+    # Name der messenden Probe, None = dieses Gerät
+    device: str | None = None
     target: str | None
     enabled: bool
     interval_seconds: int

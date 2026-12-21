@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, ApiError, ProbeLink, RemoteProbe, RemoteProbeCode } from "../api";
 import { useAuth } from "../auth";
+import { DeviceMatrix } from "../components/Devices";
 import { ErrorBox, Modal } from "../components/common";
 import { fmtDateTime } from "../util";
 
@@ -38,7 +39,7 @@ export default function ProbesPage() {
   }, []);
 
   async function remove(p: RemoteProbe) {
-    if (!confirm(`Probe „${p.name}“ entfernen? Sie kann danach nicht mehr mitmessen.`)) return;
+    if (!confirm(`Probe „${p.name}“ entfernen? Ihre Ziele bleiben mit Verlauf abgeschaltet erhalten, ihre Speedtests und Retransmission-Tests werden gelöscht.`)) return;
     try {
       await api.del(`/api/remote-probes/${p.id}`);
       await load();
@@ -54,7 +55,7 @@ export default function ProbesPage() {
           <h1>Probes</h1>
           <div className="muted">
             Weitere netprobe-Geräte als Messpunkte: an einem anderen Switch, in einer anderen Etage oder am VPN-Standort.
-            Sie messen bei der Fehlersuche gleichzeitig mit und übernehmen die Einstellungen dieses Masters automatisch.
+            Eingestellt wird alles hier am Master; die Probes übernehmen ihre Ziele automatisch und liefern die Werte hierher.
           </div>
         </div>
         {isAdmin && <button className="primary" onClick={() => setEdit("new")}>Probe hinzufügen</button>}
@@ -101,6 +102,8 @@ export default function ProbesPage() {
         )}
       </div>
 
+      {probes.length > 0 && <DeviceMatrix probes={probes} isAdmin={isAdmin} />}
+
       {link && <ThisDevice link={link} isAdmin={isAdmin} onChange={load} />}
 
       {edit && <ProbeModal probe={edit === "new" ? null : edit} onClose={() => setEdit(null)} onChange={load} />}
@@ -141,7 +144,7 @@ function ThisDevice({ link, isAdmin, onChange }: { link: ProbeLink; isAdmin: boo
               {link.connected ? (link.busy ? "misst gerade" : "verbunden") : "nicht verbunden"}
             </span>
           </p>
-          {link.managed && <p className="muted">Einstellungen und Scheduler gibt der Master vor. Nach dem Trennen gelten wieder die eigenen.</p>}
+          {link.managed && <p className="muted">Einstellungen, Scheduler und Ziele gibt der Master vor. Nach dem Trennen gelten wieder die eigenen Einstellungen; die Ziele des Masters bleiben abgeschaltet hier.</p>}
           {link.error && <p className="muted">{link.error}</p>}
           {isAdmin && (
             <button

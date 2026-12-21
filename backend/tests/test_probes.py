@@ -330,14 +330,16 @@ def test_settings_for_each_probe(admin, master):
     from app.models.remote_probe import RemoteProbe
 
     admin.patch("/api/settings", json={"speedtest_enabled": True, "speedtest_interval_min": 30})
+    lan = create(admin, master, name="a", kind="lan")["probe"]
+    far = create(admin, master, name="b", kind="remote")["probe"]
+    # Vorgabe beim Anlegen: im gleichen Netz misst der Master den Anschluss schon
+    assert lan["speedtest_enabled"] is False and far["speedtest_enabled"] is True
     with session_scope() as db:
-        lan = probe_hub.settings_for(db, RemoteProbe(name="a", kind="lan"))["values"]
-        site_ = probe_hub.settings_for(db, RemoteProbe(name="b", kind="remote"))
-    # gleicher Anschluss wie der Master: kein eigener geplanter Speedtest
-    assert lan["speedtest_enabled"] is False and site_["values"]["speedtest_enabled"] is True
+        site_ = probe_hub.settings_for(db, db.get(RemoteProbe, far["id"]))
+    assert site_["values"]["speedtest_enabled"] is True
     admin.patch("/api/settings", json={"speedtest_interval_min": 31})
     with session_scope() as db:
-        assert probe_hub.settings_for(db, RemoteProbe(name="b", kind="remote"))["rev"] != site_["rev"]
+        assert probe_hub.settings_for(db, db.get(RemoteProbe, far["id"]))["rev"] != site_["rev"]
 
 
 def test_old_probe_gets_no_settings(admin, master, client):

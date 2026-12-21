@@ -469,7 +469,8 @@ def collect_history(
         (group["type"], it)
         for group in customer_report.list_sources(db, since, until)
         for it in group["items"]
-        if it["count"]
+        # Von hier aus bewertet: Dauermessungen der Probes sehen eine andere Strecke.
+        if it["count"] and not it.get("device")
     ]
     for type_, it in todo[:MAX_HISTORY_SOURCES]:
         spec = TYPES[type_]
@@ -1032,7 +1033,7 @@ def monitor_candidates(data: dict) -> list[tuple[str, str]]:
 def start_monitoring(db: Session, data: dict) -> tuple[list[PingJob], int]:
     """Dauerpings anlegen bzw. fortsetzen → (zu startende Jobs, bereits laufende)."""
     existing: dict[str, PingJob] = {}
-    for j in db.execute(select(PingJob).order_by(PingJob.id)).scalars():
+    for j in db.execute(select(PingJob).where(PingJob.device_id.is_(None)).order_by(PingJob.id)).scalars():
         if j.host not in existing or j.status == "running":
             existing[j.host] = j
     todo, running = [], 0

@@ -62,7 +62,7 @@ export default function SettingsPage() {
       {!settings.managed_by && settings.probes > 0 && (
         <p className="muted">
           Änderungen gelten automatisch auch für {settings.probes === 1 ? "die gekoppelte Probe" : `alle ${settings.probes} gekoppelten Probes`}.
-          Geplante Speedtests laufen nur auf Probes an anderen Standorten; den Anschluss hier misst der Master.
+          Welche Probe Speedtests und Retransmission-Messungen ausführt, wird unter <a href="/probes">Probes</a> gewählt.
         </p>
       )}
 

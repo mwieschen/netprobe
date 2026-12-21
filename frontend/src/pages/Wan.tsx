@@ -3,18 +3,22 @@ import { api, ApiError, WanResult, WanTarget } from "../api";
 import { useAuth } from "../auth";
 import TimeSeriesChart from "../components/Chart";
 import TimeRangePicker, { chartWindowProps, loadQuery, TimeWindow } from "../components/TimeRange";
+import { DeviceCell, DeviceChoice, DevicePicker, DeviceSelect, matchesDevice, useDevices, useVisibleSelection, withDevice } from "../components/Devices";
 import { Badge, ErrorBox, Modal } from "../components/common";
 
 const PRESETS = ["1h", "6h", "12h", "24h", "7d", "30d", "90d", "365d", "all"];
 
 export default function WanPage() {
   const { isAdmin } = useAuth();
+  const probes = useDevices();
+  const [device, setDevice] = useState<DeviceChoice>("all");
   const [targets, setTargets] = useState<WanTarget[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [results, setResults] = useState<WanResult[]>([]);
   const [win, setWin] = useState<TimeWindow>({ range: "24h" });
   const [showModal, setShowModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useVisibleSelection(device, targets, selected, setSelected);
 
   function loadTargets() {
     api.get<WanTarget[]>("/api/wan/targets").then((t) => {
@@ -47,7 +51,9 @@ export default function WanPage() {
     }
   }
 
+  const showDevice = probes.length > 0 || targets.some((x) => x.master_id);
   const chartWin = chartWindowProps(win, setWin, selected);
+  const selectedTarget = targets.find((t) => t.id === selected);
   const ordered = [...results].reverse();
   const pt = (sel: (r: WanResult) => number | null) =>
     ordered.filter((r) => r.ok).map((r) => [new Date(r.ts).getTime(), sel(r)] as [number, number | null]);
@@ -57,7 +63,10 @@ export default function WanPage() {
     <div>
       <div className="topbar">
         <h1>WAN-Tests</h1>
-        {isAdmin && <button className="primary" onClick={() => setShowModal(true)}>Ziel hinzufügen</button>}
+        <div className="row">
+          <DeviceSelect probes={probes} value={device} onChange={setDevice} />
+          {isAdmin && <button className="primary" onClick={() => setShowModal(true)}>Ziel hinzufügen</button>}
+        </div>
       </div>
       <ErrorBox error={error} />
 
@@ -66,15 +75,16 @@ export default function WanPage() {
           <table>
             <thead>
               <tr>
-                <th>Name</th><th>Host</th><th className="num">Intervall</th>
+                <th>Name</th>{showDevice && <th>Gerät</th>}<th>Host</th><th className="num">Intervall</th>
                 <th className="num">Pakete</th><th>Status</th><th></th>
               </tr>
             </thead>
             <tbody>
-              {targets.map((t) => (
+              {targets.filter((t) => matchesDevice(device, t)).map((t) => (
                 <tr key={t.id} style={{ cursor: "pointer", background: selected === t.id ? "var(--bg)" : undefined }}
                     onClick={() => setSelected(t.id)}>
                   <td>{t.name}</td>
+                  {showDevice && <td><DeviceCell row={t} probes={probes} /></td>}
                   <td>{t.host}</td>
                   <td className="num">{t.interval_s}s</td>
                   <td className="num">{t.count}</td>
@@ -83,16 +93,16 @@ export default function WanPage() {
                     {isAdmin && (
                       <div className="row" style={{ justifyContent: "flex-end" }}>
                         <button onClick={() => runNow(t.id)}>Jetzt testen</button>
-                        <button onClick={() => api.patch(`/api/wan/targets/${t.id}`, { enabled: !t.enabled }).then(loadTargets)}>
+                        {!t.master_id && <button onClick={() => api.patch(`/api/wan/targets/${t.id}`, { enabled: !t.enabled }).then(loadTargets)}>
                           {t.enabled ? "Deaktivieren" : "Aktivieren"}
-                        </button>
-                        <button className="danger" onClick={() => remove(t.id)}>Löschen</button>
+                        </button>}
+                        {!t.master_id && <button className="danger" onClick={() => remove(t.id)}>Löschen</button>}
                       </div>
                     )}
                   </td>
                 </tr>
               ))}
-              {!targets.length && <tr><td colSpan={6} className="muted">Keine Ziele. Beispiele: 1.1.1.1, 8.8.8.8, Provider-Gateway.</td></tr>}
+              {!targets.length && <tr><td colSpan={7} className="muted">Keine Ziele. Beispiele: 1.1.1.1, 8.8.8.8, Provider-Gateway.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -101,7 +111,7 @@ export default function WanPage() {
       {selected !== null && (
         <>
           <div className="topbar">
-            <h2>Zeitreihen: {targets.find((t) => t.id === selected)?.name}</h2>
+            <h2>Zeitreihen: {selectedTarget && withDevice(probes, selectedTarget.name, selectedTarget.device_id)}</h2>
             <TimeRangePicker value={win} onChange={setWin} presets={PRESETS} />
           </div>
           <div className="card" style={{ marginBottom: 16 }}>
@@ -136,7 +146,7 @@ export default function WanPage() {
 }
 
 function TargetModal({ onClose, setError }: { onClose: () => void; setError: (s: string) => void }) {
-  const [form, setForm] = useState({ name: "", host: "", interval_s: 60, count: 10, timeout_ms: 1000 });
+  const [form, setForm] = useState({ name: "", host: "", interval_s: 60, count: 10, timeout_ms: 1000, devices: [0] });
   async function save() {
     try {
       await api.post("/api/wan/targets", form);
@@ -159,7 +169,8 @@ function TargetModal({ onClose, setError }: { onClose: () => void; setError: (s:
         <div className="field" style={{ flex: 1 }}><label>Timeout (ms)</label>
           <input type="number" value={form.timeout_ms} onChange={(e) => setForm({ ...form, timeout_ms: +e.target.value })} /></div>
       </div>
-      <button className="primary" onClick={save}>Speichern</button>
+      <DevicePicker value={form.devices} onChange={(devices) => setForm({ ...form, devices })} />
+      <button className="primary" onClick={save} disabled={!form.devices.length}>Speichern</button>
     </Modal>
   );
 }

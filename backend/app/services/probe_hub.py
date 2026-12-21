@@ -23,12 +23,14 @@ from sqlalchemy.orm import Session
 
 from app.core.timeutils import utcnow
 from app.models.remote_probe import RemoteProbe
-from app.services import runtime_settings, wachtl_service
+from app.services import device_sync, runtime_settings, wachtl_service
 from app.services.probe_link import JOBS, make_code, split_address, validation_text
 
 ONLINE_S = 20
 ENROLL_TTL = timedelta(hours=48)
 MAX_PROBES = 16
+# Unter dem Zeitlimit von nginx (320 s)
+_RUN_TIMEOUT_S = 280
 
 
 class ProbeError(RuntimeError):
@@ -101,20 +103,37 @@ def authenticate(db: Session, token: str) -> RemoteProbe | None:
 def settings_for(db: Session, p: RemoteProbe) -> dict:
     """Stand der Einstellungen für diese Probe → ``{"rev", "values"}``."""
     values = runtime_settings.values(db)
-    if p.kind == "lan":
-        # Gleicher Internetanschluss: Der Master misst ihn schon. Gleichzeitige Speedtests
-        # mehrerer Geräte würden sich gegenseitig die Bandbreite wegnehmen.
-        values["speedtest_enabled"] = False
+    # Ob diese beiden laufen, ist je Gerät wählbar; Intervall und Server sind überall gleich.
+    values["speedtest_enabled"], values["retrans_enabled"] = p.speedtest_enabled, p.retrans_enabled
     return {"rev": runtime_settings.revision(values), "values": values}
 
 
 def settings_state(db: Session, p: RemoteProbe) -> str | None:
     if not is_online(p) or p.id not in hub.settings_rev:
         return None
-    rev = hub.settings_rev[p.id]
-    if rev is None:
+    rev, targets = hub.settings_rev[p.id], hub.targets_rev.get(p.id)
+    if rev is None or targets is None:
         return "unsupported"
-    return "current" if rev == settings_for(db, p)["rev"] else "pending"
+    done = rev == settings_for(db, p)["rev"] and targets == device_sync.targets_for(db, p.id)["rev"]
+    return "current" if done else "pending"
+
+
+def run_on_probe(db: Session, device_id: int, kind: str, target_id: int | None = None) -> None:
+    """Misst sofort auf einer Probe und wartet, bis das Ergebnis hier gespeichert ist."""
+    p = db.get(RemoteProbe, device_id)
+    if p is None:
+        raise ProbeError("Probe nicht gefunden.")
+    if not is_online(p):
+        raise ProbeError(f"Probe „{p.name}“ ist nicht verbunden.")
+    if hub.targets_rev.get(p.id) is None:
+        raise ProbeError(f"Probe „{p.name}“ braucht ein Update.")
+    name = p.name
+    # Während der Messung keine Transaktion offen halten
+    db.rollback()
+    try:
+        hub.wait(hub.submit(device_id, "run", {"kind": kind, "id": target_id}), _RUN_TIMEOUT_S)
+    except ProbeError as exc:
+        raise ProbeError(f"Probe „{name}“: {exc}") from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -140,6 +159,8 @@ class Hub:
         self._lock = threading.Lock()
         # Zuletzt gemeldeter Stand der Einstellungen je Probe (None: Probe kennt die Verteilung nicht)
         self.settings_rev: dict[int, str | None] = {}
+        # Dasselbe für die Ziele (None: Probe vor 1.8.0)
+        self.targets_rev: dict[int, str | None] = {}
 
     def submit(self, probe_id: int, kind: str, params: dict, start_at: float = 0.0) -> Job:
         job = Job(secrets.token_hex(12), probe_id, kind, JOBS[kind][0](**params).model_dump(), start_at)

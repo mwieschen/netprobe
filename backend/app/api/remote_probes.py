@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -12,12 +12,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import client_ip, get_current_user, require_admin
+from app.api.devices import ensure_own
+from app.api.settings_api import ensure_unmanaged
 from app.core.security import RateLimiter
 from app.core.timeutils import utcnow
 from app.db.session import get_db
 from app.models.remote_probe import RemoteProbe
 from app.models.user import User
 from app.schemas.schemas import (
+    DeviceAssignRequest,
     ProbeJoinRequest,
     RemoteProbeCodeOut,
     RemoteProbeCodeRequest,
@@ -25,7 +28,16 @@ from app.schemas.schemas import (
     RemoteProbeIn,
     RemoteProbeOut,
 )
-from app.services import audit, probe_agent, probe_hub, probe_link
+from app.services import (
+    audit,
+    device_sync,
+    kvstore,
+    probe_agent,
+    probe_hub,
+    probe_link,
+    runtime_settings,
+)
+from app.workers.scheduler import scheduler_service
 
 router = APIRouter(prefix="/api/remote-probes", tags=["remote-probes"])
 # Wird von den Probes aufgerufen (Token statt Sitzungs-Cookie)
@@ -48,6 +60,8 @@ def _out(db: Session, p: RemoteProbe) -> RemoteProbeOut:
         version=p.version,
         code_expires=p.enroll_expires,
         settings_state=probe_hub.settings_state(db, p),
+        speedtest_enabled=p.speedtest_enabled,
+        retrans_enabled=p.retrans_enabled,
     )
 
 
@@ -132,7 +146,15 @@ def create_probe(
 ) -> RemoteProbeCodeOut:
     if (db.scalar(select(func.count(RemoteProbe.id))) or 0) >= probe_hub.MAX_PROBES:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Höchstens {probe_hub.MAX_PROBES} Probes möglich.")
-    p = RemoteProbe(name=payload.name, location=payload.location.strip(), kind=payload.kind)
+    now = runtime_settings.values(db)
+    p = RemoteProbe(
+        name=payload.name,
+        location=payload.location.strip(),
+        kind=payload.kind,
+        # Im gleichen Netz misst der Master den Anschluss schon; gleichzeitige Tests stören sich.
+        speedtest_enabled=payload.kind == "remote" and now["speedtest_enabled"],
+        retrans_enabled=now["retrans_enabled"],
+    )
     code = _code(p, payload.address)
     db.add(p)
     _flush(db)
@@ -141,6 +163,54 @@ def create_probe(
     )
     db.commit()
     return RemoteProbeCodeOut(probe=_out(db, p), code=code)
+
+
+@router.get("/matrix")
+def get_matrix(db: Session = Depends(get_db), _: User = Depends(get_current_user)) -> list[dict]:
+    """Welches Gerät misst was: je Zeile ein Ziel mit seinen Geräten (0 = dieses Gerät)."""
+    return device_sync.matrix(db)
+
+
+@router.put("/matrix")
+def set_matrix(
+    payload: DeviceAssignRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+) -> list[dict]:
+    """Ein Gerät für ein Ziel oder eine geplante Messung ein- oder ausschalten."""
+    if payload.device:
+        _get(db, payload.device)
+    changed: dict[str, set[int]] = {}
+    if payload.kind in device_sync.DEVICE_KINDS:
+        column = "speedtest_enabled" if payload.kind == "speedtest" else "retrans_enabled"
+        if payload.device:
+            setattr(_get(db, payload.device), column, payload.enabled)
+        else:
+            ensure_unmanaged(db)
+            kvstore.set_value(db, column, payload.enabled)
+    else:
+        if payload.id is None:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Ziel fehlt")
+        source = db.get(device_sync.KINDS[payload.kind].target, payload.id)
+        if source is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Ziel nicht gefunden")
+        ensure_own(source)
+        row_id = device_sync.assign(db, payload.kind, source, payload.device, payload.enabled)
+        if row_id is not None and not payload.device:
+            changed[payload.kind] = {row_id}
+    audit.record(
+        db,
+        "probe_assign",
+        user_id=user.id,
+        username=user.username,
+        detail=f"{payload.kind}:{payload.id or '-'} device={payload.device} an={payload.enabled}",
+        ip=client_ip(request),
+    )
+    db.commit()
+    device_sync.activate(changed)
+    scheduler_service.reload_settings()
+    return device_sync.matrix(db)
 
 
 @router.put("/{probe_id}", response_model=RemoteProbeOut)
@@ -173,7 +243,10 @@ def renew_code(
 @router.delete("/{probe_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_probe(probe_id: int, db: Session = Depends(get_db), user: User = Depends(require_admin)) -> None:
     p = _get(db, probe_id)
+    device_sync.forget_device(db, p)
     db.delete(p)
+    probe_hub.hub.settings_rev.pop(probe_id, None)
+    probe_hub.hub.targets_rev.pop(probe_id, None)
     audit.record(db, "probe_delete", user_id=user.id, username=user.username, detail=p.name)
     db.commit()
 
@@ -196,6 +269,8 @@ class _Enroll(_Identity):
 class _Poll(_Identity):
     # Übernommener Stand der Einstellungen; fehlt bei Probes vor 1.7.0
     settings_rev: str | None = Field(default=None, max_length=64)
+    # Übernommener Stand der Ziele; fehlt bei Probes vor 1.8.0
+    targets_rev: str | None = Field(default=None, max_length=64)
     active: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=10)
 
 
@@ -249,7 +324,44 @@ def poll(
         wanted = probe_hub.settings_for(db, p)
         if wanted["rev"] != payload.settings_rev:
             answer["settings"] = wanted
+    probe_hub.hub.targets_rev[p.id] = payload.targets_rev
+    if payload.targets_rev is not None:
+        targets = device_sync.targets_for(db, p.id)
+        answer["targets_rev"] = targets["rev"]
+        if targets["rev"] != payload.targets_rev:
+            answer["targets"] = targets
     return answer
+
+
+class _Rows(BaseModel):
+    kind: Literal["ping", "wan", "voip", "traceroute", "health", "speedtest", "retransmission"]
+    id: int | None = None
+    rows: list[dict] = Field(max_length=device_sync.MAX_ROWS)
+
+
+class _Results(BaseModel):
+    items: list[_Rows] = Field(max_length=device_sync.MAX_TARGETS + 10)
+
+
+@agent_router.post("/cursors", include_in_schema=False)
+def result_cursors(db: Session = Depends(get_db), p: RemoteProbe = Depends(current_probe)) -> dict:
+    """Bis wohin die Messwerte dieser Probe schon vorliegen."""
+    return {"cursors": device_sync.cursors(db, p.id)}
+
+
+@agent_router.post("/results", include_in_schema=False)
+def store_results(
+    payload: _Results, db: Session = Depends(get_db), p: RemoteProbe = Depends(current_probe)
+) -> dict:
+    pings = []
+    for item in payload.items:
+        added = device_sync.ingest(db, p.id, item.kind, item.id, item.rows)
+        if added and item.kind == "ping" and item.id is not None:
+            pings.append((item.id, item.rows))
+    db.commit()
+    for job_id, rows in pings:
+        device_sync.publish_pings(job_id, rows)
+    return {}
 
 
 @agent_router.post("/jobs/{job_id}", include_in_schema=False)

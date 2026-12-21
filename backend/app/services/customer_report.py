@@ -37,6 +37,7 @@ from app.models.health_check import HealthCheckResult, HealthProbe
 from app.models.iperf import IperfResult
 from app.models.mtu import MtuTest
 from app.models.ping import PingJob
+from app.models.remote_probe import RemoteProbe
 from app.models.report import Report
 from app.models.retransmission import RetransmissionTest
 from app.models.speedtest import SpeedtestResult
@@ -45,6 +46,7 @@ from app.models.voip import VoipServer, VoipTest
 from app.models.wachtl import WachtlCheck, WachtlProbe, WachtlSample, WachtlSite
 from app.models.wan import WanResult, WanTarget
 from app.services import kvstore, ping_history, wachtl_service
+from app.services.device_sync import device_names
 from app.services.report_charts import color, merge_buckets
 from app.services.report_spec import (
     PROFILE_PARAM_KEYS,
@@ -175,6 +177,18 @@ def _fine_points(since: datetime, until: datetime) -> int:
 # Jede Funktion liefert (name, detail, records, extra_stats, extra).
 
 
+def _at(db: Session, name: str, device_id: int | None) -> str:
+    """Name einer Quelle, bei Messung durch eine Probe mit deren Namen."""
+    probe = db.get(RemoteProbe, device_id) if device_id is not None else None
+    return f"{name} · {probe.name}" if probe else name
+
+
+def _split_device(item: str) -> tuple[str, int | None]:
+    """``"all@3"`` → Quelle der Probe 3; ohne Zusatz misst dieses Gerät."""
+    base, sep, device = item.rpartition("@")
+    return (base, int(device)) if sep and device.isdigit() else (item, None)
+
+
 def _src_ping(db: Session, item: str, since: datetime, until: datetime):
     job = db.get(PingJob, int(item))
     if job is None:
@@ -191,7 +205,7 @@ def _src_ping(db: Session, item: str, since: datetime, until: datetime):
                 _iso_epoch(p["ts"]), loss < cnt, {"rtt": rtt, "loss": _v(loss / cnt * 100)}, w=cnt, lost=loss
             )
         )
-    return job.name, job.host, recs, {}, {}
+    return _at(db, job.name, job.device_id), job.host, recs, {}, {}
 
 
 def _src_wan(db: Session, item: str, since: datetime, until: datetime):
@@ -227,14 +241,18 @@ def _src_wan(db: Session, item: str, since: datetime, until: datetime):
         )
         for ts, ok, loss, mn, avg, mx, jit, err in rows
     ]
-    return tgt.name, tgt.host, recs, {}, {}
+    return _at(db, tgt.name, tgt.device_id), tgt.host, recs, {}, {}
 
 
 def _src_speedtest(db: Session, item: str, since: datetime, until: datetime, params: dict | None = None):
     rows = (
         db.execute(
             select(SpeedtestResult)
-            .where(SpeedtestResult.ts >= since, SpeedtestResult.ts <= until)
+            .where(
+                SpeedtestResult.ts >= since,
+                SpeedtestResult.ts <= until,
+                SpeedtestResult.device_id.is_(_split_device(item)[1]),
+            )
             .order_by(SpeedtestResult.ts)
         )
         .scalars()
@@ -276,7 +294,7 @@ def _src_speedtest(db: Session, item: str, since: datetime, until: datetime, par
     detail = (
         ", ".join(servers[:3]) + (" …" if len(servers) > 3 else "") if servers else "Ookla-Server automatisch"
     )
-    return "Internetanschluss", detail, recs, extra_stats, {}
+    return _at(db, "Internetanschluss", _split_device(item)[1]), detail, recs, extra_stats, {}
 
 
 def _src_iperf(db: Session, item: str, since: datetime, until: datetime):
@@ -356,7 +374,8 @@ def _src_voip(db: Session, item: str, since: datetime, until: datetime):
         assert exp is not None
         extra["cert_expiry"] = to_local(exp).strftime("%d.%m.%Y")
         extra["cert_days"] = round(((_epoch(exp) or 0) - (_epoch(utcnow()) or 0)) / 86400, 1)
-    return srv.name, f"{srv.host} (SIP {srv.sip_port}/{srv.sip_transport.upper()})", recs, extra, {}
+    detail = f"{srv.host} (SIP {srv.sip_port}/{srv.sip_transport.upper()})"
+    return _at(db, srv.name, srv.device_id), detail, recs, extra, {}
 
 
 def _src_health(db: Session, item: str, since: datetime, until: datetime):
@@ -380,7 +399,7 @@ def _src_health(db: Session, item: str, since: datetime, until: datetime):
         _rec(_epoch(r.ts) or 0, r.ok, {"resp": _v(r.response_ms)}, r.error or (r.status or "")) for r in rows
     ]
     extra = {"last_status": (rows[-1].status or rows[-1].error or "") if rows else None}
-    return probe.name, f"{probe.check_type.upper()} {probe.target}", recs, extra, {}
+    return _at(db, probe.name, probe.device_id), f"{probe.check_type.upper()} {probe.target}", recs, extra, {}
 
 
 def _src_wachtl(db: Session, item: str, since: datetime, until: datetime):
@@ -415,10 +434,16 @@ def _src_wachtl(db: Session, item: str, since: datetime, until: datetime):
 
 
 def _src_traceroute(db: Session, item: str, since: datetime, until: datetime):
+    host, device_id = _split_device(item)
     runs = (
         db.execute(
             select(Traceroute)
-            .where(Traceroute.target == item, Traceroute.ts >= since, Traceroute.ts <= until)
+            .where(
+                Traceroute.target == host,
+                Traceroute.device_id.is_(device_id),
+                Traceroute.ts >= since,
+                Traceroute.ts <= until,
+            )
             .order_by(Traceroute.ts)
         )
         .scalars()
@@ -467,7 +492,7 @@ def _src_traceroute(db: Session, item: str, since: datetime, until: datetime):
             for h in last_hops
         ]
         extra["hops_ts"] = _epoch(runs[-1].ts)
-    return item, f"{len(runs)} Durchläufe", recs, extra_stats, extra
+    return _at(db, host, device_id), f"{len(runs)} Durchläufe", recs, extra_stats, extra
 
 
 def _src_mtu(db: Session, item: str, since: datetime, until: datetime):
@@ -488,10 +513,15 @@ def _src_mtu(db: Session, item: str, since: datetime, until: datetime):
 
 
 def _src_retransmission(db: Session, item: str, since: datetime, until: datetime):
+    device_id = _split_device(item)[1]
     rows = (
         db.execute(
             select(RetransmissionTest)
-            .where(RetransmissionTest.ts >= since, RetransmissionTest.ts <= until)
+            .where(
+                RetransmissionTest.ts >= since,
+                RetransmissionTest.ts <= until,
+                RetransmissionTest.device_id.is_(device_id),
+            )
             .order_by(RetransmissionTest.ts)
         )
         .scalars()
@@ -512,7 +542,8 @@ def _src_retransmission(db: Session, item: str, since: datetime, until: datetime
         for r in rows
     ]
     extra = {"classification": rows[-1].classification if rows else None}
-    return "TCP-Retransmissions", "Captures auf der netprobe-Schnittstelle", recs, extra, {}
+    name = _at(db, "TCP-Retransmissions", device_id)
+    return name, "Captures auf der netprobe-Schnittstelle", recs, extra, {}
 
 
 _COLLECTORS: dict[str, Callable[..., tuple]] = {
@@ -548,23 +579,40 @@ def list_sources(db: Session, since: datetime, until: datetime) -> list[dict]:
         return dict(db.execute(q).tuples().all())
 
     out: dict[str, list[dict]] = {k: [] for k in TYPES}
+    devices = device_names(db)
+
+    def at(name: str, device_id: int | None) -> dict:
+        """Name samt messender Probe (``device`` fehlt bei Messung durch dieses Gerät)."""
+        if device_id not in devices:
+            return {"name": name}
+        return {"name": f"{name} · {devices[device_id]}", "device": devices[device_id]}
+
+    def per_device(model) -> dict[int | None, int]:
+        q = select(model.device_id, func.count()).where(model.ts >= since, model.ts <= until)
+        counts = dict(db.execute(q.group_by(model.device_id)).tuples().all())
+        return {None: counts.get(None, 0), **{d: n for d, n in counts.items() if d in devices}}
 
     for job in db.execute(select(PingJob).order_by(PingJob.id)).scalars():
         cnt = ping_history.stats(db, job.id, since, until)["count"]
-        out["ping"].append({"id": str(job.id), "name": job.name, "detail": job.host, "count": cnt})
+        out["ping"].append(
+            {"id": str(job.id), **at(job.name, job.device_id), "detail": job.host, "count": cnt}
+        )
 
     wan_counts = grouped(WanResult.target_id, WanResult.ts)
     for t in db.execute(select(WanTarget).order_by(WanTarget.id)).scalars():
         out["wan"].append(
-            {"id": str(t.id), "name": t.name, "detail": t.host, "count": wan_counts.get(t.id, 0)}
+            {"id": str(t.id), **at(t.name, t.device_id), "detail": t.host, "count": wan_counts.get(t.id, 0)}
         )
 
-    sp = db.execute(
-        select(func.count()).where(SpeedtestResult.ts >= since, SpeedtestResult.ts <= until)
-    ).scalar()
-    out["speedtest"].append(
-        {"id": "all", "name": "Internetanschluss", "detail": "alle Speedtests", "count": sp or 0}
-    )
+    for d, n in per_device(SpeedtestResult).items():
+        out["speedtest"].append(
+            {
+                "id": f"all@{d}" if d else "all",
+                **at("Internetanschluss", d),
+                "detail": "alle Speedtests",
+                "count": n,
+            }
+        )
 
     iperf_rows = db.execute(
         select(IperfResult.protocol, IperfResult.host, func.count())
@@ -579,7 +627,7 @@ def list_sources(db: Session, since: datetime, until: datetime) -> list[dict]:
     voip_counts = grouped(VoipTest.server_id, VoipTest.ts)
     for s in db.execute(select(VoipServer).order_by(VoipServer.id)).scalars():
         out["voip"].append(
-            {"id": str(s.id), "name": s.name, "detail": s.host, "count": voip_counts.get(s.id, 0)}
+            {"id": str(s.id), **at(s.name, s.device_id), "detail": s.host, "count": voip_counts.get(s.id, 0)}
         )
 
     health_counts = grouped(HealthCheckResult.probe_id, HealthCheckResult.ts)
@@ -587,7 +635,7 @@ def list_sources(db: Session, since: datetime, until: datetime) -> list[dict]:
         out["health"].append(
             {
                 "id": str(p.id),
-                "name": p.name,
+                **at(p.name, p.device_id),
                 "detail": f"{p.check_type.upper()} {p.target}",
                 "count": health_counts.get(p.id, 0),
             }
@@ -615,13 +663,14 @@ def list_sources(db: Session, since: datetime, until: datetime) -> list[dict]:
                 }
             )
 
-    for target, n in db.execute(
-        select(Traceroute.target, func.count())
+    for target, d, n in db.execute(
+        select(Traceroute.target, Traceroute.device_id, func.count())
         .where(Traceroute.ts >= since, Traceroute.ts <= until)
-        .group_by(Traceroute.target)
-        .order_by(Traceroute.target)
+        .group_by(Traceroute.target, Traceroute.device_id)
+        .order_by(Traceroute.target, Traceroute.device_id)
     ).all():
-        out["traceroute"].append({"id": target, "name": target, "detail": "Traceroute", "count": n})
+        key = f"{target}@{d}" if d else target
+        out["traceroute"].append({"id": key, **at(target, d), "detail": "Traceroute", "count": n})
 
     for target, n in db.execute(
         select(MtuTest.target, func.count())
@@ -631,12 +680,15 @@ def list_sources(db: Session, since: datetime, until: datetime) -> list[dict]:
     ).all():
         out["mtu"].append({"id": target, "name": target, "detail": "MTU-Test", "count": n})
 
-    rt = db.execute(
-        select(func.count()).where(RetransmissionTest.ts >= since, RetransmissionTest.ts <= until)
-    ).scalar()
-    out["retransmission"].append(
-        {"id": "all", "name": "TCP-Retransmissions", "detail": "alle Tests", "count": rt or 0}
-    )
+    for d, n in per_device(RetransmissionTest).items():
+        out["retransmission"].append(
+            {
+                "id": f"all@{d}" if d else "all",
+                **at("TCP-Retransmissions", d),
+                "detail": "alle Tests",
+                "count": n,
+            }
+        )
 
     return [{"type": k, "label": TYPES[k].label, "items": v} for k, v in out.items()]
 

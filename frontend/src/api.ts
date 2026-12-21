@@ -42,6 +42,7 @@ export interface User {
 
 export interface Speedtest {
   id: number;
+  device_id: number | null;
   ts: string;
   ok: boolean;
   download_mbps: number | null;
@@ -57,6 +58,8 @@ export interface Speedtest {
 
 export interface WanTarget {
   id: number;
+  device_id: number | null;
+  master_id: number | null;
   name: string;
   host: string;
   interval_s: number;
@@ -82,6 +85,8 @@ export interface WanResult {
 
 export interface PingJob {
   id: number;
+  device_id: number | null;
+  master_id: number | null;
   name: string;
   host: string;
   interval_s: number;
@@ -389,6 +394,8 @@ export interface CaptureInterface {
 
 export interface VoipServer {
   id: number;
+  device_id: number | null;
+  master_id: number | null;
   name: string;
   host: string;
   sip_port: number;
@@ -404,6 +411,8 @@ export interface VoipServer {
 
 export interface TracerouteTarget {
   id: number;
+  device_id: number | null;
+  master_id: number | null;
   name: string;
   host: string;
   mode: "icmp" | "udp" | "tcp";
@@ -436,6 +445,7 @@ export interface TracerouteHop {
 
 export interface Traceroute {
   id: number;
+  device_id: number | null;
   ts: string;
   target_id: number | null;
   target: string;
@@ -488,6 +498,8 @@ export interface HealthCheckResult {
 
 export interface HealthProbe {
   id: number;
+  device_id: number | null;
+  master_id: number | null;
   name: string;
   check_type: HealthCheckType;
   target: string;
@@ -665,6 +677,7 @@ export interface RetransTimelinePoint {
 
 export interface RetransTest {
   id: number;
+  device_id: number | null;
   ts: string;
   source: "manual" | "scheduled";
   interface: string;
@@ -763,6 +776,17 @@ export interface RemoteProbe {
   version: string;
   code_expires: string | null;
   settings_state: "current" | "pending" | "unsupported" | null;
+  speedtest_enabled: boolean;
+  retrans_enabled: boolean;
+}
+
+/** Ein Ziel mit seinen Geräten (Schlüssel: 0 = dieses Gerät, sonst Probe-ID). */
+export interface DeviceMatrixRow {
+  kind: "speedtest" | "retransmission" | "ping" | "wan" | "voip" | "traceroute" | "health";
+  name: string;
+  target: string;
+  interval_s: number;
+  devices: Record<string, { id: number | null; enabled: boolean }>;
 }
 
 export interface RemoteProbeCode {
@@ -978,6 +1002,7 @@ export interface SchedulerJob {
   id: string;
   type: "speedtest" | "retransmission" | "wan" | "voip" | "traceroute" | "health";
   label: string;
+  device: string | null;
   target: string | null;
   enabled: boolean;
   interval_seconds: number;

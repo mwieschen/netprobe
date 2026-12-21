@@ -22,6 +22,7 @@ from app.models.user import User
 from app.models.voip import VoipServer, VoipTest
 from app.models.wan import WanResult, WanTarget
 from app.schemas.schemas import DashboardHealth, SpeedtestOut
+from app.services import device_sync
 
 router = APIRouter(prefix="/api", tags=["health"])
 
@@ -79,9 +80,10 @@ def dashboard_health(db: Session = Depends(get_db), _: User = Depends(get_curren
 @router.get("/dashboard/summary")
 def dashboard_summary(db: Session = Depends(get_db), _: User = Depends(get_current_user)) -> dict:
     latest_speed = db.execute(
-        select(SpeedtestResult).order_by(SpeedtestResult.ts.desc()).limit(1)
+        select(SpeedtestResult).where(SpeedtestResult.device_id.is_(None)).order_by(SpeedtestResult.ts.desc()).limit(1)
     ).scalar_one_or_none()
 
+    at = _namer(db)
     # Aktuellste WAN-Werte je Ziel
     targets = db.execute(select(WanTarget)).scalars().all()
     wan_current = []
@@ -92,7 +94,7 @@ def dashboard_summary(db: Session = Depends(get_db), _: User = Depends(get_curre
         wan_current.append(
             {
                 "target_id": t.id,
-                "name": t.name,
+                "name": at(t),
                 "host": t.host,
                 "enabled": t.enabled,
                 "ok": last.ok if last else None,
@@ -113,7 +115,7 @@ def dashboard_summary(db: Session = Depends(get_db), _: User = Depends(get_curre
         voip_current.append(
             {
                 "server_id": vs.id,
-                "name": vs.name,
+                "name": at(vs),
                 "host": vs.host,
                 "enabled": vs.enabled,
                 "ok": vlast.ok if vlast else None,
@@ -140,7 +142,7 @@ def dashboard_summary(db: Session = Depends(get_db), _: User = Depends(get_curre
             hc_ok += 1
         else:
             hc_fail += 1
-            hc_failing.append({"name": hp.name, "check_type": hp.check_type,
+            hc_failing.append({"name": at(hp), "check_type": hp.check_type,
                                "status": hc_last.status, "error": hc_last.error})
 
     since = utcnow() - timedelta(hours=24)
@@ -151,7 +153,8 @@ def dashboard_summary(db: Session = Depends(get_db), _: User = Depends(get_curre
     active_pings = db.query(PingJob).filter(PingJob.status == "running").count()
 
     latest_retrans = db.execute(
-        select(RetransmissionTest).order_by(RetransmissionTest.ts.desc()).limit(1)
+        select(RetransmissionTest).where(RetransmissionTest.device_id.is_(None))
+        .order_by(RetransmissionTest.ts.desc()).limit(1)
     ).scalar_one_or_none()
     retransmission = None
     if latest_retrans is not None:
@@ -179,6 +182,12 @@ def dashboard_summary(db: Session = Depends(get_db), _: User = Depends(get_curre
     }
 
 
+def _namer(db: Session):
+    """Name eines Ziels, bei Messung durch eine Probe mit deren Namen."""
+    devices = device_sync.device_names(db)
+    return lambda row: f"{row.name} · {devices[row.device_id]}" if row.device_id in devices else row.name
+
+
 def _latest(db: Session, model, ts_col, where):
     return db.execute(
         select(model).where(where).order_by(ts_col.desc()).limit(1)
@@ -188,6 +197,7 @@ def _latest(db: Session, model, ts_col, where):
 @router.get("/dashboard/topology")
 def dashboard_topology(db: Session = Depends(get_db), _: User = Depends(get_current_user)) -> dict:
     """Alle konfigurierten Ziele mit letztem Status – gruppiert nach Kategorie."""
+    at = _namer(db)
     groups: dict[str, list[dict]] = {
         "wan": [], "ping": [], "voip": [], "traceroute": [], "health": [],
     }
@@ -195,7 +205,7 @@ def dashboard_topology(db: Session = Depends(get_db), _: User = Depends(get_curr
     for t in db.execute(select(WanTarget).order_by(WanTarget.id)).scalars():
         last = _latest(db, WanResult, WanResult.ts, WanResult.target_id == t.id)
         groups["wan"].append({
-            "id": t.id, "name": t.name, "target": t.host, "enabled": t.enabled,
+            "id": t.id, "name": at(t), "target": t.host, "enabled": t.enabled,
             "ok": (last.ok if last else None) if t.enabled else None,
             "detail": (f"{last.rtt_avg:.0f} ms" if last and last.rtt_avg is not None else None),
             "ts": last.ts.isoformat() if last else None,
@@ -204,7 +214,7 @@ def dashboard_topology(db: Session = Depends(get_db), _: User = Depends(get_curr
     for j in db.execute(select(PingJob).order_by(PingJob.id)).scalars():
         last = _latest(db, PingSample, PingSample.ts, PingSample.job_id == j.id)
         groups["ping"].append({
-            "id": j.id, "name": j.name, "target": j.host, "enabled": j.status == "running",
+            "id": j.id, "name": at(j), "target": j.host, "enabled": j.status == "running",
             "ok": (last.ok if last else None) if j.status == "running" else None,
             "detail": j.status,
             "ts": last.ts.isoformat() if last else None,
@@ -213,7 +223,7 @@ def dashboard_topology(db: Session = Depends(get_db), _: User = Depends(get_curr
     for s in db.execute(select(VoipServer).order_by(VoipServer.id)).scalars():
         last = _latest(db, VoipTest, VoipTest.ts, VoipTest.server_id == s.id)
         groups["voip"].append({
-            "id": s.id, "name": s.name, "target": s.host, "enabled": s.enabled,
+            "id": s.id, "name": at(s), "target": s.host, "enabled": s.enabled,
             "ok": (last.ok if last else None) if s.enabled else None,
             "detail": (last.status if last and last.error else None) if last else None,
             "ts": last.ts.isoformat() if last else None,
@@ -222,7 +232,7 @@ def dashboard_topology(db: Session = Depends(get_db), _: User = Depends(get_curr
     for trt in db.execute(select(TracerouteTarget).order_by(TracerouteTarget.id)).scalars():
         last = _latest(db, Traceroute, Traceroute.ts, Traceroute.target_id == trt.id)
         groups["traceroute"].append({
-            "id": trt.id, "name": trt.name, "target": trt.host, "enabled": trt.enabled,
+            "id": trt.id, "name": at(trt), "target": trt.host, "enabled": trt.enabled,
             "ok": (last.dest_reached if last and last.completed else None) if trt.enabled else None,
             "detail": (f"{last.total_hops} Hops" if last else None),
             "ts": last.ts.isoformat() if last else None,
@@ -232,7 +242,7 @@ def dashboard_topology(db: Session = Depends(get_db), _: User = Depends(get_curr
         last = _latest(db, HealthCheckResult, HealthCheckResult.ts,
                        HealthCheckResult.probe_id == p.id)
         groups["health"].append({
-            "id": p.id, "name": p.name, "target": f"{p.check_type}: {p.target}",
+            "id": p.id, "name": at(p), "target": f"{p.check_type}: {p.target}",
             "enabled": p.enabled,
             "ok": (last.ok if last else None) if p.enabled else None,
             "detail": last.status if last else None,
@@ -254,10 +264,12 @@ def dashboard_timeline(
     limit = max(1, min(limit, 1000))
     events: list[dict] = []
 
-    def names(id_col, name_col) -> dict:
-        return {row[0]: row[1] for row in db.execute(select(id_col, name_col)).all()}
+    at = _namer(db)
 
-    wan_names = names(WanTarget.id, WanTarget.name)
+    def names(model) -> dict:
+        return {row.id: at(row) for row in db.execute(select(model)).scalars()}
+
+    wan_names = names(WanTarget)
     for wr in db.execute(
         select(WanResult).where(WanResult.ok == False, WanResult.ts >= since)  # noqa: E712
         .order_by(WanResult.ts.desc()).limit(limit)
@@ -266,7 +278,7 @@ def dashboard_timeline(
                        "name": wan_names.get(wr.target_id, f"Ziel {wr.target_id}"),
                        "detail": wr.error or "Timeout/Ausfall"})
 
-    voip_names = names(VoipServer.id, VoipServer.name)
+    voip_names = names(VoipServer)
     for vt in db.execute(
         select(VoipTest).where(VoipTest.ok == False, VoipTest.ts >= since)  # noqa: E712
         .order_by(VoipTest.ts.desc()).limit(limit)
@@ -275,7 +287,7 @@ def dashboard_timeline(
                        "name": voip_names.get(vt.server_id, f"Server {vt.server_id}"),
                        "detail": vt.error or "SIP/TLS nicht erreichbar"})
 
-    probe_names = names(HealthProbe.id, HealthProbe.name)
+    probe_names = names(HealthProbe)
     for hcr in db.execute(
         select(HealthCheckResult).where(HealthCheckResult.ok == False, HealthCheckResult.ts >= since)  # noqa: E712
         .order_by(HealthCheckResult.ts.desc()).limit(limit)
@@ -284,7 +296,7 @@ def dashboard_timeline(
                        "name": probe_names.get(hcr.probe_id, f"Probe {hcr.probe_id}"),
                        "detail": hcr.error or hcr.status or "fehlgeschlagen"})
 
-    tr_names = names(TracerouteTarget.id, TracerouteTarget.name)
+    tr_names = names(TracerouteTarget)
     for tr in db.execute(
         select(Traceroute).where(
             Traceroute.completed == True, Traceroute.dest_reached == False,  # noqa: E712
